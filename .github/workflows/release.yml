@@ -25,12 +25,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Resolve version
-        run: |
-          REF="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "${REF#v}" > config/version
-          echo "构建版本: ${REF} (config/version=$(cat config/version))"
-
       - name: Set up Go
         uses: actions/setup-go@v5
         with:

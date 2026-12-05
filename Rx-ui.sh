@@ -72,6 +72,7 @@ uninstall_panel(){
   systemctl stop "$SERVICE_NAME" 2>/dev/null || true
   systemctl disable "$SERVICE_NAME" 2>/dev/null || true
   rm -f /etc/systemd/system/${SERVICE_NAME}.service
+  rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/20-rx-ui-memory.conf"
   systemctl daemon-reload
   rm -rf "$APP_DIR"
   rm -f /usr/bin/Rx-ui /usr/bin/rx-ui

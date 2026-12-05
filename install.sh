@@ -14,6 +14,7 @@ REPO="${RX_UI_REPO:-DmLeaves/Rx-ui}"
 TAG="${RX_UI_TAG:-latest}"
 SKIP_SYSTEMD="${RX_UI_SKIP_SYSTEMD:-0}"
 INSTALL_VERSION="$TAG"
+MEMORY_CONFIG="/etc/systemd/system/${SERVICE_NAME}.service.d/20-rx-ui-memory.conf"
 
 arch=$(uname -m)
 case "$arch" in
@@ -21,6 +22,50 @@ case "$arch" in
   aarch64|arm64) arch="arm64" ;;
   *) echo -e "${red}不支持的架构: ${arch}${plain}"; exit 1 ;;
 esac
+
+valid_memory_target() {
+  [[ "$1" == "off" || "$1" =~ ^[1-9][0-9]{0,11}$ ]]
+}
+
+read_memory_target() {
+  local label="$1" env_name="$2" setting="$3" default_mib="$4" saved value
+
+  if [[ -f "$MEMORY_CONFIG" ]]; then
+    saved=$(sed -n "s/^Environment=\"${setting}=\([^\"]*\)\"$/\1/p" "$MEMORY_CONFIG")
+    saved=${saved%MiB}
+    if valid_memory_target "$saved"; then
+      default_mib="$saved"
+    fi
+  fi
+
+  value=${!env_name-}
+  if [[ -n "$value" ]]; then
+    if ! valid_memory_target "$value"; then
+      printf '%s 须填正整数（MiB）或 off。\n' "$env_name" >&2
+      return 1
+    fi
+  elif [[ -t 0 ]]; then
+    while true; do
+      printf '%s（MiB，off 关闭）[默认 %s]: ' "$label" "$default_mib" >&2
+      IFS= read -r value || value=''
+      value=${value:-$default_mib}
+      if valid_memory_target "$value"; then
+        break
+      fi
+      printf '请输入正整数或 off。\n' >&2
+    done
+  else
+    value="$default_mib"
+  fi
+
+  if [[ "$value" != "off" ]]; then
+    value="${value}MiB"
+  fi
+  printf '%s\n' "$value"
+}
+
+PANEL_MEMORY=$(read_memory_target 'Rx-ui 面板内存软目标' RX_UI_PANEL_MEM_MIB GOMEMLIMIT 24)
+XRAY_MEMORY=$(read_memory_target 'Xray 内存软目标' RX_UI_XRAY_MEM_MIB RXUI_XRAY_GOMEMLIMIT 48)
 
 # 小内存自动创建 swap
 setup_swap() {
@@ -128,6 +173,19 @@ wget -4 -O /usr/bin/Rx-ui "https://raw.githubusercontent.com/${REPO}/${SCRIPT_RE
 chmod +x /usr/bin/Rx-ui
 ln -sf /usr/bin/Rx-ui /usr/bin/rx-ui
 
+install_memory_settings() {
+  local tmp
+  mkdir -p "${MEMORY_CONFIG%/*}"
+  tmp=$(mktemp "${MEMORY_CONFIG}.XXXXXX")
+  if ! printf '[Service]\nEnvironment="GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_GOMEMLIMIT=%s"\n' \
+    "$PANEL_MEMORY" "$XRAY_MEMORY" > "$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$MEMORY_CONFIG"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+install_memory_settings
+
 if [[ "$SKIP_SYSTEMD" == "1" ]]; then
   echo -e "${yellow}跳过 systemd 操作（RX_UI_SKIP_SYSTEMD=1）${plain}"
 else
@@ -140,6 +198,7 @@ echo -e "${green}安装完成${plain}"
 echo "------------------------------------------"
 echo "命令行菜单: Rx-ui"
 echo "服务名称: ${SERVICE_NAME}"
+echo "内存软目标: Rx-ui ${PANEL_MEMORY}，Xray ${XRAY_MEMORY}"
 echo "常用命令:"
 echo "  Rx-ui status"
 echo "  Rx-ui set-port"

@@ -1,49 +1,65 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"context"
+	"net"
 	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 )
 
-func TestGetXrayStats_WithMockXrayApi(t *testing.T) {
-	tmp := t.TempDir()
-	mock := filepath.Join(tmp, "xray-mock.sh")
-	script := `#!/usr/bin/env bash
-if [[ "$1" == "api" && "$2" == "statsquery" ]]; then
-cat <<'OUT'
-{
-  "stat": [
-    {"name": "inbound>>>demo_tag>>>traffic>>>uplink", "value": 333},
-    {"name": "inbound>>>demo_tag>>>traffic>>>downlink", "value": 666}
-  ]
-}
-OUT
-exit 0
-fi
-exit 1
-`
-	if err := os.WriteFile(mock, []byte(script), 0o755); err != nil {
+func TestGetXrayStats_WithMockXrayAPI(t *testing.T) {
+	listener := bufconn.Listen(64 * 1024)
+	t.Cleanup(func() { _ = listener.Close() })
+	server := grpc.NewServer()
+	server.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "xray.app.stats.command.StatsService",
+		HandlerType: (*interface{})(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: "QueryStats",
+			Handler: func(_ any, _ context.Context, decode func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				var request xrayStatsRequest
+				if err := decode(&request); err != nil {
+					return nil, err
+				}
+				if request.Pattern != "inbound>>>" {
+					t.Errorf("unexpected query pattern: %q", request.Pattern)
+				}
+				return &xrayStatsResponse{Stat: []*xrayStat{
+					{Name: "inbound>>>demo_tag>>>traffic>>>uplink", Value: 1 << 40},
+					{Name: "inbound>>>demo_tag>>>traffic>>>downlink", Value: 666},
+				}}, nil
+			},
+		}},
+	}, nil)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+
+	conn, err := grpc.NewClient("passthrough:///xray-test",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		}))
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
 
-	oldPath := getSetting("xrayBinPath")
-	oldRun := xrayRunning
-	setSettingMem("xrayBinPath", mock)
-	xrayRunning = true
-	defer func() {
-		setSettingMem("xrayBinPath", oldPath)
-		xrayRunning = oldRun
-	}()
+	oldConn := xrayStatsConn
+	xrayStatsConn = func() (*grpc.ClientConn, error) { return conn, nil }
+	oldRun := xrayRunning.Swap(true)
+	t.Cleanup(func() {
+		xrayStatsConn = oldConn
+		xrayRunning.Store(oldRun)
+	})
 
-	stats, err := getXrayStats()
+	stats, err := getXrayStats(context.Background())
 	if err != nil {
-		t.Fatalf("getXrayStats err: %v", err)
+		t.Fatal(err)
 	}
-	if len(stats) != 1 {
-		t.Fatalf("expected 1 stat, got %d: %#v", len(stats), stats)
-	}
-	if stats[0].Tag != "demo_tag" || stats[0].Uplink != 333 || stats[0].Downlink != 666 {
-		t.Fatalf("unexpected stats: %#v", stats[0])
+	if len(stats) != 1 || stats[0] != (TrafficStats{Tag: "demo_tag", Uplink: 1 << 40, Downlink: 666}) {
+		t.Fatalf("unexpected stats: %#v", stats)
 	}
 }

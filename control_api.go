@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,8 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"rxui/internal/model"
+
+	"github.com/gin-gonic/gin"
 )
 
 type actionReq struct {
@@ -298,11 +300,11 @@ func handleControlExportClient(c *gin.Context) {
 
 	prefix := panelBaseURL(c) + controlBasePath()
 	config := gin.H{
-		"clientId": cc.ClientID,
+		"clientId":  cc.ClientID,
 		"publicKey": cc.PublicKey,
 		"algorithm": "Ed25519",
-		"enabled": cc.Enabled,
-		"remark": cc.Remark,
+		"enabled":   cc.Enabled,
+		"remark":    cc.Remark,
 		"endpoints": gin.H{
 			"bootstrap": prefix + "/api/v1/control/bootstrap",
 			"discovery": prefix + "/api/v1/control/discovery",
@@ -313,16 +315,16 @@ func handleControlExportClient(c *gin.Context) {
 			"audit":     prefix + "/api/v1/control/audit",
 		},
 		"headers": gin.H{
-			"X-Rxui-Client": "{{clientId}}",
+			"X-Rxui-Client":    "{{clientId}}",
 			"X-Rxui-Timestamp": "{{timestamp}}",
-			"X-Rxui-Nonce": "{{nonce}}",
+			"X-Rxui-Nonce":     "{{nonce}}",
 			"X-Rxui-Signature": "{{signature}}",
 		},
-		"signatureMethod": "Ed25519",
-		"signatureFormat": "Base64",
-		"timestampWindow": nonceWindow,
+		"signatureMethod":   "Ed25519",
+		"signatureFormat":   "Base64",
+		"timestampWindow":   nonceWindow,
 		"idempotencyWindow": requestWindow,
-		"hint": "AI 可以直接导入此配置，需要提供对应的私钥才能签名请求。",
+		"hint":              "AI 可以直接导入此配置，需要提供对应的私钥才能签名请求。",
 	}
 	c.JSON(200, gin.H{"code": 0, "message": "ok", "data": config})
 }
@@ -514,7 +516,7 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 
 	switch action {
 	case "xray.status":
-		out["data"] = gin.H{"running": xrayRunning}
+		out["data"] = gin.H{"running": xrayRunning.Load()}
 	case "sys.status":
 		var inbounds []model.Inbound
 		db.Find(&inbounds)
@@ -609,7 +611,7 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 		if err != nil {
 			return errResp("XRAY_ACTION_FAILED", err.Error())
 		}
-		out["data"] = gin.H{"running": xrayRunning}
+		out["data"] = gin.H{"running": xrayRunning.Load()}
 	case "net.ping":
 		if queryOnly {
 			return errResp("EXEC_ONLY_ACTION", "net.ping is exec-only")
@@ -814,12 +816,9 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 		var pr proxyUpsertRequest
 		b, _ := json.Marshal(req.Params)
 		_ = json.Unmarshal(b, &pr)
-		proxy := model.ChainedProxy{Enable: true}
-		if err := pr.applyTo(&proxy); err != nil {
+		proxy, err := createProxy(&pr)
+		if err != nil {
 			return errResp("INVALID_PARAMS", err.Error())
-		}
-		if err := db.Create(&proxy).Error; err != nil {
-			return errResp("CREATE_FAILED", err.Error())
 		}
 		out["data"] = proxy
 	case "proxy.update":
@@ -827,21 +826,18 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 			return errResp("EXEC_ONLY_ACTION", "proxy.update is exec-only")
 		}
 		id := intFromAny(req.Params["id"])
-		var proxy model.ChainedProxy
-		if id <= 0 || db.First(&proxy, id).Error != nil {
-			return errResp("NOT_FOUND", "proxy not found")
+		if id <= 0 {
+			return errResp("MISSING_ID", "id is required")
 		}
 		var pr proxyUpsertRequest
 		b, _ := json.Marshal(req.Params)
 		_ = json.Unmarshal(b, &pr)
-		if err := pr.applyTo(&proxy); err != nil {
-			return errResp("INVALID_PARAMS", err.Error())
-		}
-		if err := db.Save(&proxy).Error; err != nil {
-			return errResp("UPDATE_FAILED", err.Error())
-		}
-		if xrayRunning {
-			triggerXrayReloadAsync(fmt.Sprintf("proxy-updated id=%d", proxy.ID))
+		proxy, err := updateProxy(id, &pr)
+		if err != nil {
+			if errors.Is(err, errProxyNotFound) {
+				return errResp("NOT_FOUND", "proxy not found")
+			}
+			return errResp("APPLY_FAILED", err.Error())
 		}
 		out["data"] = proxy
 	case "proxy.delete":
@@ -852,36 +848,33 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 		if id <= 0 {
 			return errResp("MISSING_ID", "id is required")
 		}
-		db.Model(&model.Client{}).Where("proxy_id = ?", id).Update("proxy_id", nil)
-		_ = db.Delete(&model.ChainedProxy{}, id).Error
-		if xrayRunning {
-			triggerXrayReloadAsync(fmt.Sprintf("proxy-deleted id=%d", id))
+		if err := deleteProxy(id); err != nil {
+			out["data"] = gin.H{"deleted": id, "warning": "Xray 重载失败: " + err.Error()}
+		} else {
+			out["data"] = gin.H{"deleted": id}
 		}
-		out["data"] = gin.H{"deleted": id}
 	case "client.setProxy":
 		if queryOnly {
 			return errResp("EXEC_ONLY_ACTION", "client.setProxy is exec-only")
 		}
 		id := intFromAny(req.Params["id"])
-		var client model.Client
-		if id <= 0 || db.First(&client, id).Error != nil {
-			return errResp("NOT_FOUND", "client not found")
+		if id <= 0 {
+			return errResp("MISSING_ID", "id is required")
 		}
 		var proxyID *int
 		if pv, ok := req.Params["proxyId"]; ok && pv != nil {
 			if n := intFromAny(pv); n > 0 {
-				var proxy model.ChainedProxy
-				if db.First(&proxy, n).Error != nil {
-					return errResp("NOT_FOUND", "proxy not found")
-				}
 				proxyID = &n
 			}
 		}
-		if err := db.Model(&client).Update("proxy_id", proxyID).Error; err != nil {
-			return errResp("UPDATE_FAILED", err.Error())
-		}
-		if xrayRunning {
-			triggerXrayReloadAsync(fmt.Sprintf("client-proxy-updated client=%d", id))
+		if err := setClientProxy(id, proxyID); err != nil {
+			if errors.Is(err, errClientNotFound) {
+				return errResp("NOT_FOUND", "client not found")
+			}
+			if errors.Is(err, errProxyNotFound) {
+				return errResp("NOT_FOUND", "proxy not found")
+			}
+			return errResp("APPLY_FAILED", err.Error())
 		}
 		out["data"] = gin.H{"clientId": id, "proxyId": proxyID}
 	default:
@@ -1015,37 +1008,37 @@ func strFromAny(v interface{}) string {
 func handleControlGetClientLink(c *gin.Context) {
 	inboundIdStr := strings.TrimSpace(c.Query("inboundId"))
 	clientIdStr := strings.TrimSpace(c.Query("clientId"))
-	
+
 	if inboundIdStr == "" || clientIdStr == "" {
 		c.JSON(400, gin.H{"code": 1, "message": "需要 inboundId 和 clientId 参数"})
 		return
 	}
-	
+
 	inboundId, err := strconv.Atoi(inboundIdStr)
 	if err != nil {
 		c.JSON(400, gin.H{"code": 1, "message": "inboundId 必须是数字"})
 		return
 	}
-	
+
 	var inbound model.Inbound
 	if err := db.First(&inbound, inboundId).Error; err != nil {
 		c.JSON(404, gin.H{"code": 1, "message": "入站规则不存在"})
 		return
 	}
-	
+
 	// 查找客户端
 	var client model.Client
 	if err := db.Where("inbound_id = ? AND id = ?", inboundId, clientIdStr).First(&client).Error; err != nil {
 		c.JSON(404, gin.H{"code": 1, "message": "客户端不存在"})
 		return
 	}
-	
+
 	// 解析流设置
 	var streamSettings map[string]interface{}
 	if inbound.StreamSettings != "" {
 		json.Unmarshal([]byte(inbound.StreamSettings), &streamSettings)
 	}
-	
+
 	// 获取主机地址（优先使用 WS Host 或 SNI）
 	host := c.Request.Host
 	if host == "" {
@@ -1055,13 +1048,13 @@ func handleControlGetClientLink(c *gin.Context) {
 		}
 		host = "127.0.0.1:" + port
 	}
-	
+
 	// 提取域名部分（去掉端口）
 	domain := host
 	if idx := strings.Index(domain, ":"); idx != -1 {
 		domain = domain[:idx]
 	}
-	
+
 	// 尝试从流设置中获取更好的主机地址
 	var wsHost, sni string
 	if streamSettings != nil {
@@ -1083,7 +1076,7 @@ func handleControlGetClientLink(c *gin.Context) {
 			}
 		}
 	}
-	
+
 	// 确定最终的主机地址（优先级：WS Host > SNI > 域名）
 	finalHost := domain
 	if wsHost != "" {
@@ -1091,12 +1084,12 @@ func handleControlGetClientLink(c *gin.Context) {
 	} else if sni != "" {
 		finalHost = sni
 	}
-	
+
 	// 生成链接（简化版，实际应该复用前端的逻辑）
 	link := ""
 	network := "tcp"
 	security := "none"
-	
+
 	if streamSettings != nil {
 		if net, ok := streamSettings["network"].(string); ok {
 			network = net
@@ -1105,7 +1098,7 @@ func handleControlGetClientLink(c *gin.Context) {
 			security = sec
 		}
 	}
-	
+
 	switch inbound.Protocol {
 	case "vmess":
 		// 简化的 VMess 链接生成
@@ -1139,13 +1132,13 @@ func handleControlGetClientLink(c *gin.Context) {
 		}
 		jsonBytes, _ := json.MarshalIndent(config, "", "  ")
 		link = "vmess://" + base64.StdEncoding.EncodeToString(jsonBytes)
-		
+
 	case "vless":
 		// 简化的 VLESS 链接生成
 		params := url.Values{}
 		params.Set("type", network)
 		params.Set("security", security)
-		
+
 		if network == "ws" {
 			if ws, ok := streamSettings["wsSettings"].(map[string]interface{}); ok {
 				if path, ok := ws["path"].(string); ok {
@@ -1167,9 +1160,9 @@ func handleControlGetClientLink(c *gin.Context) {
 		if query != "" {
 			query = "?" + query
 		}
-		link = fmt.Sprintf("vless://%s@%s:%d%s#%s", 
+		link = fmt.Sprintf("vless://%s@%s:%d%s#%s",
 			client.UUID, finalHost, inbound.Port, query, url.QueryEscape(client.Remark))
-			
+
 	case "trojan":
 		// 简化的 Trojan 链接生成
 		params := url.Values{}
@@ -1185,12 +1178,12 @@ func handleControlGetClientLink(c *gin.Context) {
 		}
 		link = fmt.Sprintf("trojan://%s@%s:%d%s#%s",
 			url.QueryEscape(client.Password), finalHost, inbound.Port, query, url.QueryEscape(client.Remark))
-			
+
 	default:
 		c.JSON(400, gin.H{"code": 1, "message": "不支持的协议: " + inbound.Protocol})
 		return
 	}
-	
+
 	c.JSON(200, gin.H{
 		"code":    0,
 		"message": "ok",

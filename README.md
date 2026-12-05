@@ -86,6 +86,21 @@ go build -o rx-ui .
 ./rx-ui
 ```
 
+### 128 MiB Linux 主机部署
+
+一键安装会分别询问 Rx-ui 面板和 Xray 的内存软目标。首次安装时，回车采用 `24 MiB` 和 `48 MiB`。输入正整数可自定义 MiB 数值，输入 `off` 可关闭该进程的软目标。再次运行安装脚本时，回车采用上次保存的值。
+
+无人值守安装会自动采用已有值或首次安装默认值。可用 `RX_UI_PANEL_MEM_MIB` 和 `RX_UI_XRAY_MEM_MIB` 预设数值，例如 `RX_UI_PANEL_MEM_MIB=24 RX_UI_XRAY_MEM_MIB=48 bash ./install.sh`。
+
+建议使用预编译的 Linux 二进制，避免在目标主机上运行 Go 或 Node.js 构建。手动安装 systemd 服务时，可运行 `sudo systemctl edit rx-ui`，加入以下配置后用 `sudo systemctl restart rx-ui` 重启服务。手动配置的同名环境变量优先于安装脚本生成的配置。
+
+```ini
+[Service]
+Environment="GOMEMLIMIT=24MiB" "RXUI_XRAY_GOMEMLIMIT=48MiB"
+```
+
+这两个值分别是 Rx-ui 和其启动的 Xray 的 Go 内存软目标。操作系统、文件缓存、并发连接和证书续签也会占用内存。部署后可用 `systemctl show rx-ui -p MemoryCurrent -p MemoryPeak` 查看服务进程组的占用，并用实际连接数和协议验证峰值。
+
 ## 致谢
 
 - [x-ui](https://github.com/vaxilu/x-ui)
