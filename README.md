@@ -110,7 +110,7 @@ Environment="RXUI_XRAY_DISABLED=1" "GOMEMLIMIT=24MiB" "RXUI_SING_BOX_GOMEMLIMIT=
 
 Hysteria2、TUIC 和 AnyTLS 可选择以下证书来源。
 
-- **自动生成自签证书**。填写客户端可访问的域名或 IP，或采用当前面板地址。部署后下载客户端 JSON 并导入 sing-box，配置内已包含信任证书，可直接校验 TLS。自签证书有效期为一年。
+- **自动生成自签证书**。填写客户端可访问的域名或 IP，或采用当前面板地址。Hysteria2 可直接复制带 `pinSHA256` 证书指纹的分享链接，或扫描二维码。所有协议均可下载包含信任证书的客户端 JSON 并导入 sing-box。自签证书有效期为一年。
 - **ACME 自动签发**。输入指向本机的域名或公网 IP，邮箱选填。sing-box 使用 HTTP-01 申请并续期，公网需能访问 TCP 80。签发成功后可复制链接或二维码，证书数据保存在 `data/sing-box-acme`。
 - **使用已有证书**。在证书管理中导入证书，部署时直接选择。连接地址和 SNI 默认使用证书域名。
 
@@ -124,7 +124,7 @@ AI 通过现有的 Ed25519 控制接口部署。先读取 `/api/v1/control/manif
 }
 ```
 
-`protocol` 也可为 `tuic`、`anytls` 或 `vless`。部署 VLESS 时提供 `host` 即可，`serverName` 可选。选择 `acme` 时可传 `acmeEmail`，选择 `existing` 时用 `cert.list` 获取 `certificateId`。动作返回实际端口、完整客户端配置 `clientConfig` 和出站配置 `clientOutbound`。REALITY 和公信证书模式也提供分享链接。可通过 `singbox.list` 查询运行状态，并通过 `singbox.delete` 删除节点。分享链接和配置内含节点凭据。
+`protocol` 也可为 `tuic`、`anytls` 或 `vless`。部署 VLESS 时提供 `host` 即可，`serverName` 可选。选择 `acme` 时可传 `acmeEmail`，选择 `existing` 时用 `cert.list` 获取 `certificateId`。动作返回实际端口、完整客户端配置 `clientConfig` 和出站配置 `clientOutbound`。Hysteria2 自签证书、REALITY 和公信证书模式也提供分享链接。可通过 `singbox.list` 查询运行状态，并通过 `singbox.delete` 删除节点。分享链接和配置内含节点凭据。
 
 首次部署时，Linux amd64 和 arm64 会自动下载并校验对应 glibc 或 musl 环境的 sing-box。已有二进制可用 `RXUI_SING_BOX_BIN` 指定绝对路径。快速部署节点共用一个进程，删除最后一个节点后该进程退出。
 

@@ -2,9 +2,11 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -166,8 +168,18 @@ func viewSingBoxNode(node model.SingBoxNode) singBoxNodeView {
 	query := url.Values{"sni": {node.ServerName}}
 	user := url.User(node.Password)
 	security := map[string]any{"enabled": true, "server_name": node.ServerName}
+	shareLink := node.TLSMode != singBoxSelfSigned
 	if node.TLSMode == singBoxSelfSigned {
 		security["certificate"] = singBoxPEMLines(node.TLSCertPEM)
+		if node.Protocol == model.ProtocolHysteria2 {
+			block, _ := pem.Decode([]byte(node.TLSCertPEM))
+			if block != nil && block.Type == "CERTIFICATE" {
+				fingerprint := sha256.Sum256(block.Bytes)
+				query.Set("insecure", "1")
+				query.Set("pinSHA256", hex.EncodeToString(fingerprint[:]))
+				shareLink = true
+			}
+		}
 	}
 	client := map[string]any{
 		"type": node.Protocol, "tag": node.Name, "server": node.Host, "server_port": node.Port,
@@ -197,7 +209,7 @@ func viewSingBoxNode(node model.SingBoxNode) singBoxNodeView {
 		client["congestion_control"] = "cubic"
 	}
 	link := ""
-	if node.TLSMode != singBoxSelfSigned {
+	if shareLink {
 		uri := url.URL{Scheme: string(node.Protocol), User: user, Host: net.JoinHostPort(node.Host, strconv.Itoa(node.Port)),
 			Path: "/", RawQuery: query.Encode(), Fragment: node.Name}
 		if node.Protocol == model.ProtocolVLESS {
