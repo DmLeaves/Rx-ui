@@ -39,6 +39,9 @@ func xrayCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 }
 
 func getXrayVersion() string {
+	if isXrayDisabled() {
+		return ""
+	}
 	const unavailable = "未安装"
 	path := getXrayBinPath()
 	info, err := os.Stat(path)
@@ -149,9 +152,10 @@ func handleXrayStatus(c *gin.Context) {
 		"code":    0,
 		"message": "ok",
 		"data": gin.H{
-			"running": xrayRunning.Load(),
-			"desired": xrayDesiredRunning.Load(),
-			"version": getXrayVersion(),
+			"running":  xrayRunning.Load(),
+			"desired":  xrayDesiredRunning.Load(),
+			"disabled": isXrayDisabled(),
+			"version":  getXrayVersion(),
 		},
 	})
 }
@@ -215,8 +219,12 @@ func handleXrayRestart(c *gin.Context) {
 	c.JSON(200, gin.H{"code": 0, "message": "Xray 已重启"})
 }
 
+func isXrayDisabled() bool {
+	return os.Getenv("RXUI_XRAY_DISABLED") == "1"
+}
+
 func startXray() error {
-	if os.Getenv("RXUI_XRAY_DISABLED") == "1" {
+	if isXrayDisabled() {
 		return fmt.Errorf("Xray 已通过 RXUI_XRAY_DISABLED 禁用")
 	}
 	xrayMu.Lock()

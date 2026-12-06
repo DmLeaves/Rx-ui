@@ -1,6 +1,6 @@
 # Rx-ui
 
-基于 x-ui 重构的轻量级 Xray 面板，采用 Go + Vue 3 + Naive UI 架构。
+基于 x-ui 重构的轻量级 Xray / sing-box 面板，采用 Go + Vue 3 + Naive UI 架构。
 
 ![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go)
 ![Vue](https://img.shields.io/badge/Vue-3.x-4FC08D?style=flat&logo=vue.js)
@@ -8,7 +8,7 @@
 
 ## 项目简介
 
-Rx-ui 提供 Xray 的可视化管理能力，目标是简单、轻量、易部署。
+Rx-ui 提供 Xray 入站管理和基于 sing-box 的多协议快速部署。
 
 ## 功能
 
@@ -21,7 +21,7 @@ Rx-ui 提供 Xray 的可视化管理能力，目标是简单、轻量、易部�
 - Xray 管理：启动 / 停止 / 重启 / 状态
 - 订阅与二维码：链接生成与分享
 - 防火墙管理：规则自动 Reconcile
-- 快速部署：Hysteria2、TUIC、AnyTLS，支持网页和签名控制接口
+- 快速部署：VLESS + REALITY、Hysteria2、TUIC、AnyTLS，支持网页和签名控制接口
 
 ## 展示图
 
@@ -89,22 +89,26 @@ go build -o rx-ui .
 
 ### 128 MiB Linux 主机部署
 
-一键安装会分别询问 Rx-ui 面板和 Xray 的内存软目标。首次安装时，回车采用 `24 MiB` 和 `48 MiB`。输入正整数可自定义 MiB 数值，输入 `off` 可关闭该进程的软目标。再次运行安装脚本时，回车采用上次保存的值。
+一键安装先询问内核模式。选择 `sing-box` 后，快速部署的四种协议由一个 sing-box 进程运行。默认 `hybrid` 会继续运行已有 Xray 入站，并保留这些入站的客户端订阅和流量统计。要切换到单内核，可先在快速部署中创建新节点并更新客户端。
 
-无人值守安装会自动采用已有值或首次安装默认值。可用 `RX_UI_PANEL_MEM_MIB` 和 `RX_UI_XRAY_MEM_MIB` 预设数值，例如 `RX_UI_PANEL_MEM_MIB=24 RX_UI_XRAY_MEM_MIB=48 bash ./install.sh`。
+面板、sing-box 和 Xray 的默认内存软目标分别为 `24 MiB`、`32 MiB` 和 `48 MiB`。输入正整数可自定义 MiB 数值，输入 `off` 可关闭该进程的软目标。再次运行安装脚本时，回车采用保存的模式和数值。无人值守可用 `RX_UI_CORE_MODE`、`RX_UI_PANEL_MEM_MIB`、`RX_UI_SING_BOX_MEM_MIB` 和 `RX_UI_XRAY_MEM_MIB` 预设。已有安装也可以用同样的方式切回 `hybrid`。
 
 建议使用预编译的 Linux 二进制，避免在目标主机上运行 Go 或 Node.js 构建。手动安装 systemd 服务时，可运行 `sudo systemctl edit rx-ui`，加入以下配置后用 `sudo systemctl restart rx-ui` 重启服务。手动配置的同名环境变量优先于安装脚本生成的配置。
 
 ```ini
 [Service]
-Environment="GOMEMLIMIT=24MiB" "RXUI_XRAY_GOMEMLIMIT=48MiB"
+Environment="RXUI_XRAY_DISABLED=1" "GOMEMLIMIT=24MiB" "RXUI_SING_BOX_GOMEMLIMIT=32MiB"
 ```
 
-这两个值分别是 Rx-ui 和其启动的 Xray 的 Go 内存软目标。操作系统、文件缓存、并发连接和证书续签也会占用内存。部署后可用 `systemctl show rx-ui -p MemoryCurrent -p MemoryPeak` 查看服务进程组的占用，并用实际连接数和协议验证峰值。
+以上 systemd 示例启用 sing-box 单内核。操作系统、文件缓存、并发连接和证书续签也会占用内存。部署后可用 `systemctl show rx-ui -p MemoryCurrent -p MemoryPeak` 查看服务进程组的占用，并用实际连接数和协议验证峰值。
 
-### 快速部署 Hysteria2、TUIC 和 AnyTLS
+### 快速部署
 
-在 **快速部署** 选择协议和证书来源。端口留空会自动分配，凭据自动生成。Hysteria2 和 TUIC 使用 UDP，AnyTLS 使用 TCP。若主机另有云安全组，还需放行对应协议和端口。
+在 **快速部署** 选择协议，端口留空会自动分配，凭据自动生成。Hysteria2 和 TUIC 使用 UDP，AnyTLS 和 VLESS + REALITY 使用 TCP。若主机另有云安全组，还需放行对应协议和端口。
+
+- **VLESS + REALITY** 使用 TCP 和 Vision。连接地址填客户端可访问的服务器域名或 IP。SNI 留空使用 `www.microsoft.com`，也可填写服务器能通过 TCP 443 访问、支持 TLS 1.3 的 HTTPS 域名。部署后可复制分享链接、扫描二维码或下载客户端 JSON。
+
+Hysteria2、TUIC 和 AnyTLS 可选择以下证书来源。
 
 - **自动生成自签证书**。填写客户端可访问的域名或 IP，或采用当前面板地址。部署后下载客户端 JSON 并导入 sing-box，配置内已包含信任证书，可直接校验 TLS。自签证书有效期为一年。
 - **ACME 自动签发**。输入指向本机的域名或公网 IP，邮箱选填。sing-box 使用 HTTP-01 申请并续期，公网需能访问 TCP 80。签发成功后可复制链接或二维码，证书数据保存在 `data/sing-box-acme`。
@@ -120,9 +124,9 @@ AI 通过现有的 Ed25519 控制接口部署。先读取 `/api/v1/control/manif
 }
 ```
 
-`protocol` 也可为 `tuic` 或 `anytls`。选择 `acme` 时可传 `acmeEmail`，选择 `existing` 时用 `cert.list` 获取 `certificateId`。动作返回实际端口、完整客户端配置 `clientConfig` 和出站配置 `clientOutbound`。公信证书模式也提供分享链接。可通过 `singbox.list` 查询运行状态，并通过 `singbox.delete` 删除节点。分享链接和配置内含节点凭据。
+`protocol` 也可为 `tuic`、`anytls` 或 `vless`。部署 VLESS 时提供 `host` 即可，`serverName` 可选。选择 `acme` 时可传 `acmeEmail`，选择 `existing` 时用 `cert.list` 获取 `certificateId`。动作返回实际端口、完整客户端配置 `clientConfig` 和出站配置 `clientOutbound`。REALITY 和公信证书模式也提供分享链接。可通过 `singbox.list` 查询运行状态，并通过 `singbox.delete` 删除节点。分享链接和配置内含节点凭据。
 
-首次部署时，Linux amd64 和 arm64 会自动下载并校验固定版本的 sing-box。已有二进制可用 `RXUI_SING_BOX_BIN` 指定绝对路径。所有节点共用一个进程，删除最后一个节点后该进程退出。专门运行这三个协议的 128 MiB 主机可在 systemd 配置中设置 `Environment=RXUI_XRAY_DISABLED=1`，使面板只启动 sing-box。`RXUI_SING_BOX_GOMEMLIMIT` 可调整 sing-box 的 Go 内存软目标，默认 `32MiB`。
+首次部署时，Linux amd64 和 arm64 会自动下载并校验对应 glibc 或 musl 环境的 sing-box。已有二进制可用 `RXUI_SING_BOX_BIN` 指定绝对路径。快速部署节点共用一个进程，删除最后一个节点后该进程退出。
 
 ## 致谢
 

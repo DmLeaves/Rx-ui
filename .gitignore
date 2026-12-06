@@ -7,10 +7,12 @@ x-ui
 *.db
 data/
 
-# Xray binaries (auto-downloaded)
+# Downloaded core binaries and data
 bin/xray
 bin/geoip.dat
 bin/geosite.dat
+bin/sing-box
+bin/sing-box-musl
 
 # IDE
 .idea/

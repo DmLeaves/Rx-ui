@@ -1,8 +1,8 @@
 import request from './request'
 import type { ApiResponse } from './request'
 
-export type SingBoxProtocol = 'hysteria2' | 'tuic' | 'anytls'
-export type SingBoxTLSMode = 'existing' | 'self-signed' | 'acme'
+export type SingBoxProtocol = 'vless' | 'hysteria2' | 'tuic' | 'anytls'
+export type SingBoxTLSMode = 'existing' | 'self-signed' | 'acme' | 'reality'
 
 export interface SingBoxDeployParams {
   protocol: SingBoxProtocol
@@ -25,7 +25,7 @@ export interface SingBoxNode extends Required<Omit<SingBoxDeployParams, 'acmeEma
 
 export const singBoxApi = {
   list() {
-    return request.get<ApiResponse<{ running: boolean; nodes: SingBoxNode[] }>>('/sing-box/nodes')
+    return request.get<ApiResponse<{ running: boolean; nodes: SingBoxNode[]; realityServerName: string }>>('/sing-box/nodes')
   },
   deploy(params: SingBoxDeployParams) {
     return request.post<ApiResponse<SingBoxNode>>('/sing-box/nodes', params, { timeout: 200_000 })

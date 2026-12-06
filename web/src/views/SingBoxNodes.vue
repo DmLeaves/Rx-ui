@@ -8,6 +8,7 @@ import QRCodeModal from '@/components/QRCodeModal.vue'
 import { copyTextSmart } from '@/utils/clipboard'
 
 const protocols = [
+  { label: 'VLESS + REALITY · TCP', value: 'vless' },
   { label: 'Hysteria2 · UDP', value: 'hysteria2' },
   { label: 'TUIC · UDP', value: 'tuic' },
   { label: 'AnyTLS · TCP', value: 'anytls' }
@@ -27,6 +28,8 @@ const deleting = ref<number>()
 const errorMessage = ref('')
 const protocol = ref<SingBoxProtocol>('hysteria2')
 const tlsMode = ref<SingBoxTLSMode>('self-signed')
+const realityServerName = ref('')
+const realitySNI = ref('')
 const certificateId = ref<number | null>(null)
 const acmeEmail = ref('')
 const name = ref('')
@@ -44,10 +47,13 @@ const certificateOptions = computed(() => certificates.value.map(cert => ({
   value: cert.id
 })))
 const certificateDomain = computed(() => certificates.value.find(cert => cert.id === certificateId.value)?.domain || '')
-const connectionHost = computed(() => host.value.trim() || (tlsMode.value === 'self-signed' ? panelHost : ''))
-const canDeploy = computed(() => tlsMode.value === 'existing'
-  ? certificateId.value !== null
-  : !!(connectionHost.value || serverName.value.trim()))
+const isReality = computed(() => protocol.value === 'vless')
+const connectionHost = computed(() => host.value.trim() || (isReality.value || tlsMode.value === 'self-signed' ? panelHost : ''))
+const canDeploy = computed(() => {
+  if (isReality.value) return !!connectionHost.value
+  if (tlsMode.value === 'existing') return certificateId.value !== null
+  return !!(connectionHost.value || serverName.value.trim())
+})
 
 function getMessage(error: unknown, fallback: string) {
   const e = error as { response?: { data?: { message?: string } }; message?: string }
@@ -58,6 +64,7 @@ async function refreshNodes() {
   const { data } = await singBoxApi.list()
   nodes.value = data.data.nodes
   running.value = data.data.running
+  realityServerName.value = data.data.realityServerName
 }
 
 async function load() {
@@ -79,14 +86,15 @@ async function deploy() {
   busy.value = true
   errorMessage.value = ''
   try {
+    const selectedTLS = isReality.value ? 'reality' : tlsMode.value
     const { data } = await singBoxApi.deploy({
       protocol: protocol.value,
-      tlsMode: tlsMode.value,
-      certificateId: tlsMode.value === 'existing' ? (certificateId.value ?? undefined) : undefined,
-      acmeEmail: tlsMode.value === 'acme' ? acmeEmail.value.trim() : undefined,
+      tlsMode: selectedTLS,
+      certificateId: selectedTLS === 'existing' ? (certificateId.value ?? undefined) : undefined,
+      acmeEmail: selectedTLS === 'acme' ? acmeEmail.value.trim() : undefined,
       name: name.value.trim(),
       host: connectionHost.value,
-      serverName: serverName.value.trim(),
+      serverName: (isReality.value ? realitySNI.value : serverName.value).trim(),
       port: port.value ?? 0
     })
     nodes.value = [...nodes.value, data.data]
@@ -159,34 +167,35 @@ onMounted(async () => {
           <n-form-item label="协议" required>
             <n-select v-model:value="protocol" :options="protocols" />
           </n-form-item>
-          <n-form-item label="证书来源">
+          <n-form-item v-if="!isReality" label="证书来源">
             <n-select v-model:value="tlsMode" :options="certificateSources" />
           </n-form-item>
-          <n-form-item v-if="tlsMode === 'existing'" label="TLS 证书" required>
+          <n-form-item v-if="!isReality && tlsMode === 'existing'" label="TLS 证书" required>
             <n-select v-model:value="certificateId" :options="certificateOptions" placeholder="请选择已导入的证书" />
           </n-form-item>
-          <n-form-item v-if="tlsMode === 'acme'" label="ACME 邮箱">
+          <n-form-item v-if="!isReality && tlsMode === 'acme'" label="ACME 邮箱">
             <n-input v-model:value="acmeEmail" placeholder="用于 ACME 账户，选填" />
           </n-form-item>
           <n-form-item label="名称">
             <n-input v-model:value="name" maxlength="128" placeholder="留空自动命名" />
           </n-form-item>
           <n-form-item label="连接地址">
-            <n-input v-model:value="host" :placeholder="tlsMode === 'existing' ? (certificateDomain || '留空使用证书域名') : tlsMode === 'self-signed' ? panelHost : '请输入域名或公网 IP'" />
+            <n-input v-model:value="host" :placeholder="isReality || tlsMode === 'self-signed' ? panelHost : tlsMode === 'existing' ? (certificateDomain || '留空使用证书域名') : '请输入域名或公网 IP'" />
           </n-form-item>
-          <n-form-item label="TLS SNI">
-            <n-input v-model:value="serverName" :placeholder="tlsMode === 'existing' ? (certificateDomain || '留空使用证书域名') : '留空使用连接地址'" />
+          <n-form-item :label="isReality ? 'REALITY SNI' : 'TLS SNI'">
+            <n-input v-if="isReality" v-model:value="realitySNI" :placeholder="realityServerName" />
+            <n-input v-else v-model:value="serverName" :placeholder="tlsMode === 'existing' ? (certificateDomain || '留空使用证书域名') : '留空使用连接地址'" />
           </n-form-item>
           <n-form-item label="端口">
             <n-input-number v-model:value="port" :min="1" :max="65535" :precision="0" placeholder="留空分配空闲端口" />
           </n-form-item>
         </div>
-        <n-alert v-if="tlsMode === 'acme'" type="info" class="tls-help">
+        <n-alert v-if="!isReality && tlsMode === 'acme'" type="info" class="tls-help">
           证书地址需要指向本机，并允许公网访问 TCP 80，供 ACME 签发和续期验证。
         </n-alert>
         <n-space align="center">
           <n-button type="primary" :loading="busy" :disabled="loading || !canDeploy || !!deleting" @click="deploy">部署节点</n-button>
-          <router-link v-if="tlsMode === 'existing' && !certificates.length && !loading" to="/certificates">导入 TLS 证书</router-link>
+          <router-link v-if="!isReality && tlsMode === 'existing' && !certificates.length && !loading" to="/certificates">导入 TLS 证书</router-link>
         </n-space>
       </n-form>
     </n-card>

@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
           <template #icon><n-icon :component="RefreshOutline" /></template>
           刷新
         </n-button>
-        <n-button v-if="status && !status.xray.running" type="success" :loading="loading" @click="startXray">
+        <n-button v-if="status && !status.xray.disabled && !status.xray.running" type="success" :loading="loading" @click="startXray">
           <template #icon><n-icon :component="PlayOutline" /></template>
           启动 Xray
         </n-button>
@@ -116,7 +116,7 @@ onBeforeUnmount(() => {
           <template #icon><n-icon :component="StopOutline" /></template>
           停止 Xray
         </n-button>
-        <n-button type="primary" :loading="loading" @click="restartXray">
+        <n-button v-if="status && !status.xray.disabled" type="primary" :loading="loading" @click="restartXray">
           <template #icon><n-icon :component="ReloadOutline" /></template>
           重启 Xray
         </n-button>
@@ -124,7 +124,20 @@ onBeforeUnmount(() => {
     </n-space>
 
     <n-grid :cols="4" :x-gap="16" :y-gap="16" v-if="status">
-      <n-gi><n-card><n-statistic label="Xray 状态"><template #default><span :style="{ color: status.xray.running ? '#18a058' : '#d03050' }">{{ status.xray.running ? '运行中' : '已停止' }}</span></template></n-statistic><p style="margin-top: 8px; color: #999; font-size: 12px;">{{ status.xray.version }}</p><p style="margin-top: 4px; color: #999; font-size: 12px;">守护目标：{{ status.xray.desired === false ? '手动停止' : '保持运行' }}</p></n-card></n-gi>
+      <n-gi>
+        <n-card>
+          <n-statistic label="sing-box 状态">{{ status.singBox.running ? '运行中' : '已停止' }}</n-statistic>
+        </n-card>
+      </n-gi>
+      <n-gi>
+        <n-card>
+          <n-statistic label="Xray 状态">{{ status.xray.disabled ? '已禁用' : status.xray.running ? '运行中' : '已停止' }}</n-statistic>
+          <template v-if="!status.xray.disabled">
+            <p style="margin-top: 8px; color: #999; font-size: 12px;">{{ status.xray.version }}</p>
+            <p style="margin-top: 4px; color: #999; font-size: 12px;">守护目标：{{ status.xray.desired === false ? '手动停止' : '保持运行' }}</p>
+          </template>
+        </n-card>
+      </n-gi>
       <n-gi><n-card><n-statistic label="入站规则">{{ status.inboundCount }}</n-statistic></n-card></n-gi>
       <n-gi><n-card><n-statistic label="系统运行时间">{{ formatUptime(status.uptime) }}</n-statistic></n-card></n-gi>
       <n-gi><n-card><n-statistic label="面板运行时间">{{ formatUptime(status.panelUptime) }}</n-statistic></n-card></n-gi>

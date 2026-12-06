@@ -87,6 +87,12 @@ func buildSingBoxConfig(nodes []model.SingBoxNode) (map[string]any, error) {
 	for _, node := range nodes {
 		security := map[string]any{"enabled": true}
 		switch node.TLSMode {
+		case singBoxReality:
+			security["server_name"] = node.ServerName
+			security["reality"] = map[string]any{
+				"enabled": true, "private_key": node.RealityPrivateKey, "short_id": []string{node.RealityShortID},
+				"handshake": map[string]any{"server": node.ServerName, "server_port": 443},
+			}
 		case singBoxSelfSigned:
 			security["certificate"] = singBoxPEMLines(node.TLSCertPEM)
 			security["key"] = singBoxPEMLines(node.TLSKeyPEM)
@@ -125,7 +131,12 @@ func buildSingBoxConfig(nodes []model.SingBoxNode) (map[string]any, error) {
 			"type": node.Protocol, "tag": tag, "listen": "::", "listen_port": node.Port,
 			"users": []map[string]string{user}, "tls": security,
 		}
-		if node.Protocol == model.ProtocolTUIC {
+		switch node.Protocol {
+		case model.ProtocolVLESS:
+			delete(user, "password")
+			user["uuid"] = node.UUID
+			user["flow"] = singBoxRealityFlow
+		case model.ProtocolTUIC:
 			user["uuid"] = node.UUID
 			security["alpn"] = []string{"h3"}
 			inbound["congestion_control"] = "cubic"
@@ -162,7 +173,22 @@ func viewSingBoxNode(node model.SingBoxNode) singBoxNodeView {
 		"type": node.Protocol, "tag": node.Name, "server": node.Host, "server_port": node.Port,
 		"password": node.Password, "tls": security,
 	}
-	if node.Protocol == model.ProtocolTUIC {
+	switch node.Protocol {
+	case model.ProtocolVLESS:
+		user = url.User(node.UUID)
+		query.Set("type", "tcp")
+		query.Set("encryption", "none")
+		query.Set("security", "reality")
+		query.Set("flow", singBoxRealityFlow)
+		query.Set("fp", singBoxRealityClientFP)
+		query.Set("pbk", node.RealityPublicKey)
+		query.Set("sid", node.RealityShortID)
+		security["utls"] = map[string]any{"enabled": true, "fingerprint": singBoxRealityClientFP}
+		security["reality"] = map[string]any{"enabled": true, "public_key": node.RealityPublicKey, "short_id": node.RealityShortID}
+		delete(client, "password")
+		client["uuid"] = node.UUID
+		client["flow"] = singBoxRealityFlow
+	case model.ProtocolTUIC:
 		user = url.UserPassword(node.UUID, node.Password)
 		query.Set("congestion_control", "cubic")
 		query.Set("alpn", "h3")
@@ -174,6 +200,9 @@ func viewSingBoxNode(node model.SingBoxNode) singBoxNodeView {
 	if node.TLSMode != singBoxSelfSigned {
 		uri := url.URL{Scheme: string(node.Protocol), User: user, Host: net.JoinHostPort(node.Host, strconv.Itoa(node.Port)),
 			Path: "/", RawQuery: query.Encode(), Fragment: node.Name}
+		if node.Protocol == model.ProtocolVLESS {
+			uri.Path = ""
+		}
 		link = uri.String()
 	}
 	configuredOutbound := maps.Clone(client)
@@ -253,9 +282,9 @@ func chooseSingBoxPort(node model.SingBoxNode) (int, error) {
 func deploySingBox(req singBoxDeployRequest) (singBoxNodeView, error) {
 	var result singBoxNodeView
 	switch req.Protocol {
-	case model.ProtocolHysteria2, model.ProtocolTUIC, model.ProtocolAnyTLS:
+	case model.ProtocolVLESS, model.ProtocolHysteria2, model.ProtocolTUIC, model.ProtocolAnyTLS:
 	default:
-		return result, fmt.Errorf("%w: protocol 须为 hysteria2、tuic 或 anytls", errSingBoxInput)
+		return result, fmt.Errorf("%w: protocol 须为 vless、hysteria2、tuic 或 anytls", errSingBoxInput)
 	}
 	if req.Port < 0 || req.Port > 65535 || len(req.Name) > 256 {
 		return result, fmt.Errorf("%w: 请填写合法的端口和名称", errSingBoxInput)
@@ -266,7 +295,11 @@ func deploySingBox(req singBoxDeployRequest) (singBoxNodeView, error) {
 	defer singBox.Unlock()
 	node := model.SingBoxNode{Protocol: req.Protocol, Port: req.Port,
 		Name: strings.TrimSpace(req.Name), Host: strings.TrimSpace(req.Host), ServerName: strings.TrimSpace(req.ServerName)}
-	if err := prepareSingBoxTLS(&node, req); err != nil {
+	prepareTLS := prepareSingBoxTLS
+	if node.Protocol == model.ProtocolVLESS {
+		prepareTLS = prepareSingBoxReality
+	}
+	if err := prepareTLS(&node, req); err != nil {
 		return result, err
 	}
 	var err error
@@ -277,12 +310,14 @@ func deploySingBox(req singBoxDeployRequest) (singBoxNodeView, error) {
 	if node.Name == "" {
 		node.Name = fmt.Sprintf("%s-%d", node.Protocol, node.Port)
 	}
-	var secret [24]byte
-	if _, err := rand.Read(secret[:]); err != nil {
-		return result, err
+	if node.Protocol != model.ProtocolVLESS {
+		var secret [24]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			return result, err
+		}
+		node.Password = hex.EncodeToString(secret[:])
 	}
-	node.Password = hex.EncodeToString(secret[:])
-	if node.Protocol == model.ProtocolTUIC {
+	if node.Protocol == model.ProtocolTUIC || node.Protocol == model.ProtocolVLESS {
 		id, err := uuid.NewRandom()
 		if err != nil {
 			return result, err
@@ -294,6 +329,10 @@ func deploySingBox(req singBoxDeployRequest) (singBoxNodeView, error) {
 		return result, err
 	}
 	switch node.TLSMode {
+	case singBoxReality:
+		if err := generateSingBoxRealityKeys(&node); err != nil {
+			return result, err
+		}
 	case singBoxSelfSigned:
 		if err := setSingBoxSelfSigned(&node, previous); err != nil {
 			return result, err

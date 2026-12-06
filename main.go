@@ -141,7 +141,7 @@ func main() {
 	}
 
 	// 启动面板时自动启动 Xray（安装后/重启后无需手动启动）
-	if os.Getenv("RXUI_XRAY_DISABLED") != "1" {
+	if !isXrayDisabled() {
 		xrayDesiredRunning.Store(true)
 		if err := startXray(); err != nil {
 			log.Printf("警告: Xray 自动启动失败: %v", err)

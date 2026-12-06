@@ -16,11 +16,8 @@ export interface SystemStatus {
     up: number
     down: number
   }
-  xray: {
-    running: boolean
-    desired?: boolean
-    version: string
-  }
+  xray: XrayStatus
+  singBox: { running: boolean }
   panelUptime: number
   inboundCount: number
 }
@@ -28,6 +25,7 @@ export interface SystemStatus {
 export interface XrayStatus {
   running: boolean
   desired?: boolean
+  disabled: boolean
   version: string
 }
 

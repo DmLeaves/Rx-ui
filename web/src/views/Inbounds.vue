@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, h } from 'vue'
+import { RouterLink } from 'vue-router'
 import {
   NDataTable, NButton, NSpace, NIcon, NPopconfirm, NTag, NTooltip,
-  NModal, NInput, NUpload, useMessage
+  NAlert, NModal, NInput, NUpload, useMessage
 } from 'naive-ui'
 import type { DataTableColumns, UploadFileInfo } from 'naive-ui'
 import {
@@ -21,6 +22,7 @@ import { copyTextSmart } from '@/utils/clipboard'
 const message = useMessage()
 const loading = ref(false)
 const inbounds = ref<Inbound[]>([])
+const xrayDisabled = ref(false)
 
 // 弹窗状态
 const showInboundModal = ref(false)
@@ -331,6 +333,7 @@ async function handleResetTraffic(id: number) {
 }
 
 onMounted(() => {
+  systemApi.getXrayStatus().then(({ data }) => { xrayDisabled.value = data.data.disabled }).catch(() => {})
   fetchInbounds()
   trafficTimer = window.setInterval(syncTraffic, 5000)
 })
@@ -342,6 +345,9 @@ onUnmounted(() => {
 
 <template>
   <div>
+    <n-alert v-if="xrayDisabled" type="info" style="margin-bottom: 16px;">
+      Xray 已停用，这里的入站配置当前处于离线状态。<router-link to="/quick-deploy">部署 sing-box 节点</router-link>
+    </n-alert>
     <n-space justify="space-between" align="center" style="margin-bottom: 16px;">
       <h2 style="margin: 0;">入站规则</h2>
       <n-space>

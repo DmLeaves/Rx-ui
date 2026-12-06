@@ -21,7 +21,17 @@ func ensureSingBoxInstalled() (string, error) {
 	if bin := os.Getenv("RXUI_SING_BOX_BIN"); bin != "" {
 		return filepath.Abs(bin)
 	}
-	bin, err := filepath.Abs("./bin/sing-box")
+	archiveArch, binaryName := runtime.GOARCH, "sing-box"
+	if runtime.GOOS == "linux" {
+		muslArch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+		if muslArch != "" {
+			if _, err := os.Stat("/lib/ld-musl-" + muslArch + ".so.1"); err == nil {
+				archiveArch += "-musl"
+				binaryName += "-musl"
+			}
+		}
+	}
+	bin, err := filepath.Abs(filepath.Join("bin", binaryName))
 	if err != nil {
 		return "", err
 	}
@@ -29,10 +39,12 @@ func ensureSingBoxInstalled() (string, error) {
 		return bin, nil
 	}
 	checksums := map[string]string{
-		"amd64": "f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a",
-		"arm64": "281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a",
+		"amd64":      "f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a",
+		"arm64":      "281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a",
+		"amd64-musl": "eeefe94753321ecf679d5f12e5e7c287889304be50a7185b975a55a6e900fc39",
+		"arm64-musl": "bac1ea2997b5483704d851bc734a88bad97843c026f3458b6440b064ecc2594f",
 	}
-	checksum := checksums[runtime.GOARCH]
+	checksum := checksums[archiveArch]
 	if runtime.GOOS != "linux" || checksum == "" {
 		return "", fmt.Errorf("该平台请通过 RXUI_SING_BOX_BIN 指定已安装的 sing-box")
 	}
@@ -45,7 +57,7 @@ func ensureSingBoxInstalled() (string, error) {
 	}
 	defer os.Remove(archive.Name())
 	defer archive.Close()
-	url := fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/v%s/sing-box-%s-linux-%s.tar.gz", singBoxVersion, singBoxVersion, runtime.GOARCH)
+	url := fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/v%s/sing-box-%s-linux-%s.tar.gz", singBoxVersion, singBoxVersion, archiveArch)
 	client := http.Client{Timeout: 90 * time.Second}
 	res, err := client.Get(url)
 	if err != nil {

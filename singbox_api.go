@@ -13,7 +13,7 @@ import (
 
 func singBoxStatus() (gin.H, error) {
 	nodes, err := listSingBoxNodes()
-	return gin.H{"running": isSingBoxRunning(), "nodes": nodes}, err
+	return gin.H{"running": isSingBoxRunning(), "nodes": nodes, "realityServerName": singBoxRealitySNI}, err
 }
 
 func singBoxErrorStatus(err error) int {

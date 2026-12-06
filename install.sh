@@ -64,8 +64,37 @@ read_memory_target() {
   printf '%s\n' "$value"
 }
 
+read_core_mode() {
+  local default_mode=hybrid value
+  if [[ -f "$MEMORY_CONFIG" ]] && grep -qx 'Environment="RXUI_XRAY_DISABLED=1"' "$MEMORY_CONFIG"; then
+    default_mode=sing-box
+  fi
+
+  value=${RX_UI_CORE_MODE:-}
+  if [[ -z "$value" && -t 0 ]]; then
+    while true; do
+      printf '内核模式（sing-box 仅运行快速部署节点，hybrid 继续运行已有 Xray 入站）[默认 %s]: ' "$default_mode" >&2
+      IFS= read -r value || value=''
+      if [[ -z "$value" || "$value" == "sing-box" || "$value" == "hybrid" ]]; then
+        break
+      fi
+      printf '请输入 sing-box 或 hybrid。\n' >&2
+    done
+  fi
+  case "${value:-$default_mode}" in
+    sing-box|hybrid) printf '%s\n' "${value:-$default_mode}" ;;
+    *) printf '内核模式须填 sing-box 或 hybrid。\n' >&2; return 1 ;;
+  esac
+}
+
+CORE_MODE=$(read_core_mode)
 PANEL_MEMORY=$(read_memory_target 'Rx-ui 面板内存软目标' RX_UI_PANEL_MEM_MIB GOMEMLIMIT 24)
-XRAY_MEMORY=$(read_memory_target 'Xray 内存软目标' RX_UI_XRAY_MEM_MIB RXUI_XRAY_GOMEMLIMIT 48)
+SING_BOX_MEMORY=$(read_memory_target 'sing-box 内存软目标' RX_UI_SING_BOX_MEM_MIB RXUI_SING_BOX_GOMEMLIMIT 32)
+if [[ "$CORE_MODE" == "hybrid" ]]; then
+  XRAY_MEMORY=$(read_memory_target 'Xray 内存软目标' RX_UI_XRAY_MEM_MIB RXUI_XRAY_GOMEMLIMIT 48)
+else
+  XRAY_MEMORY=$(read_memory_target 'Xray 内存软目标' RX_UI_XRAY_MEM_MIB RXUI_XRAY_GOMEMLIMIT 48 </dev/null)
+fi
 
 # 小内存自动创建 swap
 setup_swap() {
@@ -174,11 +203,12 @@ chmod +x /usr/bin/Rx-ui
 ln -sf /usr/bin/Rx-ui /usr/bin/rx-ui
 
 install_memory_settings() {
-  local tmp
+  local tmp xray_disabled=0
+  [[ "$CORE_MODE" == "sing-box" ]] && xray_disabled=1
   mkdir -p "${MEMORY_CONFIG%/*}"
   tmp=$(mktemp "${MEMORY_CONFIG}.XXXXXX")
-  if ! printf '[Service]\nEnvironment="GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_GOMEMLIMIT=%s"\n' \
-    "$PANEL_MEMORY" "$XRAY_MEMORY" > "$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$MEMORY_CONFIG"; then
+  if ! printf '[Service]\nEnvironment="GOMEMLIMIT=%s"\nEnvironment="RXUI_SING_BOX_GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_DISABLED=%s"\n' \
+    "$PANEL_MEMORY" "$SING_BOX_MEMORY" "$XRAY_MEMORY" "$xray_disabled" > "$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$MEMORY_CONFIG"; then
     rm -f "$tmp"
     return 1
   fi
@@ -198,7 +228,9 @@ echo -e "${green}安装完成${plain}"
 echo "------------------------------------------"
 echo "命令行菜单: Rx-ui"
 echo "服务名称: ${SERVICE_NAME}"
-echo "内存软目标: Rx-ui ${PANEL_MEMORY}，Xray ${XRAY_MEMORY}"
+echo "内核模式: ${CORE_MODE}"
+echo "内存软目标: Rx-ui ${PANEL_MEMORY}，sing-box ${SING_BOX_MEMORY}"
+[[ "$CORE_MODE" == "hybrid" ]] && echo "Xray 内存软目标: ${XRAY_MEMORY}"
 echo "常用命令:"
 echo "  Rx-ui status"
 echo "  Rx-ui set-port"

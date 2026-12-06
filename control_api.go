@@ -468,10 +468,10 @@ func controlActionSpecs() []gin.H {
 	return []gin.H{
 		{"action": "xray.status", "mode": "query", "summary": "查询 Xray 运行状态", "params": gin.H{}},
 		{"action": "singbox.list", "mode": "query", "summary": "查看 sing-box 运行状态及节点的分享链接和客户端出站配置", "params": gin.H{}},
-		{"action": "singbox.deploy", "mode": "exec", "summary": "部署 Hysteria2、TUIC 或 AnyTLS，自动生成凭据和客户端配置。自签模式返回内含信任证书的 clientConfig，ACME 验证需要 TCP 80", "params": gin.H{
-			"protocol": "string(required; hysteria2|tuic|anytls)", "tlsMode": "string(optional; self-signed|acme|existing; defaults to existing with certificateId, otherwise self-signed)",
+		{"action": "singbox.deploy", "mode": "exec", "summary": "部署 VLESS + REALITY、Hysteria2、TUIC 或 AnyTLS，自动生成凭据和客户端配置。自签模式的 clientConfig 包含信任证书，ACME 验证需要 TCP 80", "params": gin.H{
+			"protocol": "string(required; vless|hysteria2|tuic|anytls)", "tlsMode": "string(optional; vless uses reality; others default to existing with certificateId, otherwise self-signed; acme also supported)",
 			"certificateId": "number(required for existing; see cert.list)", "name": "string(optional)", "acmeEmail": "string(optional, ACME account email)",
-			"host": "string(domain or IP; optional if serverName or certificateId provides an address)", "serverName": "string(optional, TLS SNI)", "port": "number(optional, 0=auto)",
+			"host": "string(domain or IP; required for vless, otherwise optional if serverName or certificateId provides an address)", "serverName": "string(optional; for vless, HTTPS target and SNI, default " + singBoxRealitySNI + ")", "port": "number(optional, 0=auto)",
 		}},
 		{"action": "singbox.delete", "mode": "exec", "summary": "删除节点；删除最后一个节点时停止 sing-box", "params": gin.H{"id": "number(required)"}},
 		{"action": "sys.status", "mode": "query", "summary": "查询系统汇总状态", "params": gin.H{}},
@@ -532,7 +532,7 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 
 	switch action {
 	case "xray.status":
-		out["data"] = gin.H{"running": xrayRunning.Load()}
+		out["data"] = gin.H{"running": xrayRunning.Load(), "disabled": isXrayDisabled()}
 	case "singbox.list":
 		status, err := singBoxStatus()
 		if err != nil {
