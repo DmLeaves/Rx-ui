@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"rxui/internal/model"
 	"rxui/internal/web"
@@ -84,7 +85,7 @@ func initDatabase() {
 	}
 }
 
-func handleSettingCLI(args []string) {
+func handleSettingCLI(args []string) error {
 	fs := flag.NewFlagSet("setting", flag.ExitOnError)
 	show := fs.Bool("show", false, "show current settings")
 	port := fs.String("port", "", "set panel port")
@@ -101,23 +102,39 @@ func handleSettingCLI(args []string) {
 	}
 
 	if strings.TrimSpace(*port) != "" {
-		setSetting("webPort", strings.TrimSpace(*port))
-		fmt.Printf("面板端口已设置为: %s\n", getSetting("webPort"))
+		value, err := parsePanelPort(*port)
+		if err != nil {
+			return err
+		}
+		if value != getSetting("webPort") {
+			listener, err := reservePanelPort(value)
+			if err != nil {
+				return err
+			}
+			defer listener.Close()
+		}
+		if err := saveSettings(map[string]string{"webPort": value}); err != nil {
+			return fmt.Errorf("保存面板端口失败: %w", err)
+		}
+		fmt.Printf("面板端口已设置为: %s\n", value)
 	}
 
 	if strings.TrimSpace(*username) != "" || strings.TrimSpace(*password) != "" {
 		var user model.User
 		if err := db.Order("id asc").First(&user).Error; err != nil {
-			fmt.Printf("更新账户失败: %v\n", err)
-			return
+			return fmt.Errorf("查找管理员失败: %w", err)
 		}
+		updates := make(map[string]any)
 		if strings.TrimSpace(*username) != "" {
-			user.Username = strings.TrimSpace(*username)
+			updates["username"] = strings.TrimSpace(*username)
 		}
 		if strings.TrimSpace(*password) != "" {
-			user.Password = strings.TrimSpace(*password)
+			updates["password"] = strings.TrimSpace(*password)
 		}
-		db.Save(&user)
+		accountDB := db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Silent)})
+		if err := accountDB.Model(&user).Updates(updates).Error; err != nil {
+			return fmt.Errorf("保存管理员账号失败，请检查用户名是否已被使用")
+		}
 		fmt.Println("管理员账号信息已更新")
 	}
 
@@ -130,13 +147,16 @@ func handleSettingCLI(args []string) {
 			fmt.Printf("username: %s\n", user.Username)
 		}
 	}
+	return nil
 }
 
 func main() {
 	initDatabase()
 
 	if len(os.Args) > 1 && os.Args[1] == "setting" {
-		handleSettingCLI(os.Args[2:])
+		if err := handleSettingCLI(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 
@@ -156,6 +176,7 @@ func main() {
 	// 设置 Gin
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
+	panel := &panelHTTP{handler: r}
 
 	// 设置 API 路由
 	api := r.Group("/api/v1")
@@ -221,7 +242,7 @@ func main() {
 
 		// 系统设置 API
 		api.GET("/settings", handleGetSettings)
-		api.PUT("/settings", handleUpdateSettings)
+		api.PUT("/settings", panel.updateSettings)
 
 		// Control API（AI 直连）
 		control := api.Group("/control")
@@ -294,12 +315,9 @@ func main() {
 		port = strings.TrimSpace(p)
 	}
 
-	go func() {
-		log.Printf("Rx-ui starting on :%s", port)
-		if err := r.Run(":" + port); err != nil {
-			log.Fatalf("Failed to start server: %v", err)
-		}
-	}()
+	if err := panel.start(port); err != nil {
+		log.Fatalf("Failed to start server: %v", err)
+	}
 
 	// 等待中断信号
 	sigChan := make(chan os.Signal, 1)
@@ -307,6 +325,7 @@ func main() {
 	<-sigChan
 
 	log.Println("Shutting down...")
+	panel.stop()
 	stopXray()
 	stopSingBox()
 	time.Sleep(1 * time.Second)

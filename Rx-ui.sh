@@ -31,7 +31,14 @@ get_installed_version() {
 
 start_panel(){ systemctl start "$SERVICE_NAME"; logi "已启动"; }
 stop_panel(){ systemctl stop "$SERVICE_NAME"; logi "已停止"; }
-restart_panel(){ systemctl restart "$SERVICE_NAME"; logi "已重启"; }
+restart_panel(){
+  if systemctl restart "$SERVICE_NAME"; then
+    logi "服务已重启"
+  else
+    loge "服务重启失败，请用 Rx-ui status 查看状态"
+    return 1
+  fi
+}
 status_panel(){ systemctl status "$SERVICE_NAME" --no-pager -l; }
 logs_panel(){ journalctl -u "$SERVICE_NAME" -e --no-pager -n 100; }
 
@@ -39,23 +46,20 @@ enable_panel(){ systemctl enable "$SERVICE_NAME"; }
 disable_panel(){ systemctl disable "$SERVICE_NAME"; }
 
 set_port(){
-  read -rp "输入新端口 [1-65535]: " port
+  local port
+  read -rp "输入新端口 [1-65535]: " port || return
   [[ -z "$port" ]] && return
-  if ! [[ "$port" =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
-    loge "端口必须在 1-65535"
-    return
-  fi
-  run_app setting -port "$port"
-  logi "端口已更新，建议重启服务"
+  run_app setting -port "$port" && restart_panel
 }
 
 reset_admin(){
-  read -rp "新用户名 [默认 admin]: " user
-  read -rp "新密码 [默认 admin123]: " pass
+  local user pass
+  read -rp "新用户名 [默认 admin]: " user || return
+  read -rsp "新密码 [默认 admin123]: " pass || return
+  printf '\n'
   user=${user:-admin}
   pass=${pass:-admin123}
-  run_app setting -username "$user" -password "$pass"
-  logi "管理员账号已更新"
+  run_app setting -username "$user" -password "$pass" && restart_panel
 }
 
 show_setting(){ run_app setting -show; }

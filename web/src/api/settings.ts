@@ -14,12 +14,17 @@ export interface Settings {
   acmeEnabled: string
 }
 
+interface WebPortChange {
+  webPort: string
+  previousWebPort: string
+}
+
 export const settingsApi = {
   getAll() {
     return request.get<ApiResponse<Settings>>('/settings')
   },
 
   update(params: Partial<Settings>) {
-    return request.put<ApiResponse>('/settings', params)
+    return request.put<ApiResponse<WebPortChange | undefined>>('/settings', params)
   }
 }

@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"rxui/internal/model"
 )
@@ -87,8 +88,31 @@ func loadSettingsFromDB() {
 }
 
 func upsertSetting(key, value string) {
+	_ = upsertSettingWithDB(db, key, value)
+}
+
+func upsertSettingWithDB(store *gorm.DB, key, value string) error {
 	var s model.Setting
-	db.Where("key = ?", key).Assign(model.Setting{Value: value}).FirstOrCreate(&s, model.Setting{Key: key})
+	return store.Where("key = ?", key).Assign(model.Setting{Value: value}).FirstOrCreate(&s, model.Setting{Key: key}).Error
+}
+
+func saveSettings(values map[string]string) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for key, value := range values {
+			if err := upsertSettingWithDB(tx, key, value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	for key, value := range values {
+		settings[key] = value
+	}
+	return nil
 }
 
 // getXrayBinPath 获取 Xray 二进制路径
@@ -105,19 +129,6 @@ func handleGetSettings(c *gin.Context) {
 	delete(safe, "authSecret")
 	delete(safe, "controlClients")
 	c.JSON(200, gin.H{"code": 0, "message": "ok", "data": safe})
-}
-
-func handleUpdateSettings(c *gin.Context) {
-	var newSettings map[string]string
-	if err := c.ShouldBindJSON(&newSettings); err != nil {
-		c.JSON(400, gin.H{"code": 1, "message": "参数错误"})
-		return
-	}
-	for k, v := range newSettings {
-		setSetting(k, v)
-	}
-	go reconcileFirewall()
-	c.JSON(200, gin.H{"code": 0, "message": "设置已更新"})
 }
 
 // ===== 防火墙管理 API =====

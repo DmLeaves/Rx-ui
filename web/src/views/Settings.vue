@@ -8,6 +8,7 @@ import { copyTextSmart } from '@/utils/clipboard'
 const message = useMessage()
 const loading = ref(false)
 const saving = ref(false)
+const portChange = ref<{ port: string; url?: string }>()
 const settings = ref<Settings>({
   webPort: '54321',
   webBasePath: '/',
@@ -55,10 +56,20 @@ async function fetchSettings() {
 async function saveSettings() {
   saving.value = true
   try {
-    await settingsApi.update(settings.value)
-    message.success('设置已保存')
+    const { data } = await settingsApi.update(settings.value)
+    if (data.data) {
+      const { webPort, previousWebPort } = data.data
+      const url = new URL(window.location.href)
+      const isDirectHTTP = url.protocol === 'http:' && (url.port || '80') === previousWebPort
+      url.port = webPort
+      settings.value.webPort = webPort
+      portChange.value = { port: webPort, url: isDirectHTTP ? url.href : undefined }
+      message.success('面板端口已切换')
+    } else {
+      message.success('设置已保存')
+    }
   } catch (error: any) {
-    message.error(error.message || '保存失败')
+    message.error(error.response?.data?.message || error.message || '保存失败')
   } finally {
     saving.value = false
   }
@@ -158,6 +169,9 @@ onMounted(() => {
 <template>
   <div>
     <h2 style="margin: 0 0 16px 0;">系统设置</h2>
+    <n-alert v-if="portChange" type="success" style="margin-bottom: 16px;">
+      面板已在端口 {{ portChange.port }} 监听。<a v-if="portChange.url" :href="portChange.url">打开新地址</a>
+    </n-alert>
     
     <n-card title="Web 服务">
       <n-form label-placement="left" label-width="120">

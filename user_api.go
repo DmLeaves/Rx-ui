@@ -2,6 +2,8 @@ package main
 
 import (
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"rxui/internal/model"
 )
@@ -49,9 +51,12 @@ func handleChangePassword(c *gin.Context) {
 		c.JSON(404, gin.H{"code": 1, "message": "用户不存在"})
 		return
 	}
-	user.Password = req.NewPassword
-	db.Save(&user)
-	c.JSON(200, gin.H{"code": 0, "message": "密码已更新"})
+	accountDB := db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Silent)})
+	if err := accountDB.Model(&user).Update("password", req.NewPassword).Error; err != nil {
+		c.JSON(500, gin.H{"code": 1, "message": "保存密码失败"})
+		return
+	}
+	c.JSON(200, gin.H{"code": 0, "message": "密码已更新并生效"})
 }
 
 func handleDeleteUser(c *gin.Context) {
