@@ -29,6 +29,8 @@ type actionReq struct {
 	Params    map[string]interface{} `json:"params"`
 }
 
+var singBoxControlMu sync.Mutex
+
 type controlClient struct {
 	ClientID  string `json:"clientId"`
 	PublicKey string `json:"publicKey"`
@@ -433,6 +435,11 @@ func handleControlExec(c *gin.Context) {
 		c.JSON(400, resp)
 		return
 	}
+	// Serialize lookup and execution so a concurrent retry cannot create a second node.
+	if req.RequestID != "" && strings.HasPrefix(strings.TrimSpace(req.Action), "singbox.") {
+		singBoxControlMu.Lock()
+		defer singBoxControlMu.Unlock()
+	}
 	if cached, hit := loadCachedResponse(clientID, c.FullPath(), req.RequestID); hit {
 		auditControl(clientID, c.FullPath(), req.Action, false, true, "", "", req.RequestID, bodyHash, time.Since(started))
 		c.JSON(200, cached)
@@ -452,14 +459,21 @@ func handleControlExec(c *gin.Context) {
 
 func controlCapabilities() gin.H {
 	return gin.H{
-		"query": []string{"xray.status", "sys.status", "inbound.list", "inbound.get", "client.list", "client.get", "proxy.list", "proxy.get", "cert.list", "cert.get", "logs.tail"},
-		"exec":  []string{"xray.start", "xray.stop", "xray.restart", "inbound.create", "inbound.update", "inbound.delete", "client.create", "client.update", "client.delete", "client.setProxy", "proxy.create", "proxy.update", "proxy.delete", "cert.create", "cert.update", "cert.delete", "cert.renew", "net.ping"},
+		"query": []string{"xray.status", "sys.status", "inbound.list", "inbound.get", "client.list", "client.get", "proxy.list", "proxy.get", "cert.list", "cert.get", "logs.tail", "singbox.list"},
+		"exec":  []string{"xray.start", "xray.stop", "xray.restart", "inbound.create", "inbound.update", "inbound.delete", "client.create", "client.update", "client.delete", "client.setProxy", "proxy.create", "proxy.update", "proxy.delete", "cert.create", "cert.update", "cert.delete", "cert.renew", "net.ping", "singbox.deploy", "singbox.delete"},
 	}
 }
 
 func controlActionSpecs() []gin.H {
 	return []gin.H{
 		{"action": "xray.status", "mode": "query", "summary": "查询 Xray 运行状态", "params": gin.H{}},
+		{"action": "singbox.list", "mode": "query", "summary": "查看 sing-box 运行状态及节点的分享链接和客户端出站配置", "params": gin.H{}},
+		{"action": "singbox.deploy", "mode": "exec", "summary": "部署 Hysteria2、TUIC 或 AnyTLS，自动生成凭据和客户端配置。自签模式返回内含信任证书的 clientConfig，ACME 验证需要 TCP 80", "params": gin.H{
+			"protocol": "string(required; hysteria2|tuic|anytls)", "tlsMode": "string(optional; self-signed|acme|existing; defaults to existing with certificateId, otherwise self-signed)",
+			"certificateId": "number(required for existing; see cert.list)", "name": "string(optional)", "acmeEmail": "string(optional, ACME account email)",
+			"host": "string(domain or IP; optional if serverName or certificateId provides an address)", "serverName": "string(optional, TLS SNI)", "port": "number(optional, 0=auto)",
+		}},
+		{"action": "singbox.delete", "mode": "exec", "summary": "删除节点；删除最后一个节点时停止 sing-box", "params": gin.H{"id": "number(required)"}},
 		{"action": "sys.status", "mode": "query", "summary": "查询系统汇总状态", "params": gin.H{}},
 		{"action": "inbound.list", "mode": "query", "summary": "列出入站", "params": gin.H{}},
 		{"action": "inbound.get", "mode": "query", "summary": "获取单个入站", "params": gin.H{"id": "number(optional)", "tag": "string(optional)"}},
@@ -491,6 +505,8 @@ func controlErrorCodes() gin.H {
 		"NOT_FOUND":                  "目标资源不存在",
 		"XRAY_ACTION_FAILED":         "Xray 启停失败",
 		"XRAY_APPLY_FAILED":          "配置应用到 Xray 失败",
+		"SINGBOX_DEPLOY_FAILED":      "sing-box 安装或应用配置失败",
+		"CERT_IN_USE":                "证书正在被 sing-box 节点使用",
 		"LOG_READ_FAILED":            "读取日志失败",
 		"PING_FAILED":                "网络探测失败",
 		"missing_signature_headers":  "鉴权请求头缺失",
@@ -517,6 +533,39 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 	switch action {
 	case "xray.status":
 		out["data"] = gin.H{"running": xrayRunning.Load()}
+	case "singbox.list":
+		status, err := singBoxStatus()
+		if err != nil {
+			return errResp("SINGBOX_DEPLOY_FAILED", err.Error())
+		}
+		out["data"] = status
+	case "singbox.deploy", "singbox.delete":
+		if queryOnly {
+			return errResp("EXEC_ONLY_ACTION", action+" is exec-only")
+		}
+		var err error
+		if action == "singbox.deploy" {
+			var params singBoxDeployRequest
+			b, _ := json.Marshal(req.Params)
+			if err := json.Unmarshal(b, &params); err != nil {
+				return errResp("INVALID_PARAMS", err.Error())
+			}
+			out["data"], err = deploySingBox(params)
+		} else {
+			id := intFromAny(req.Params["id"])
+			err = deleteSingBoxNode(id)
+			out["data"] = gin.H{"deleted": id}
+		}
+		if err != nil {
+			switch singBoxErrorStatus(err) {
+			case 400:
+				return errResp("INVALID_PARAMS", err.Error())
+			case 404:
+				return errResp("NOT_FOUND", err.Error())
+			default:
+				return errResp("SINGBOX_DEPLOY_FAILED", err.Error())
+			}
+		}
 	case "sys.status":
 		var inbounds []model.Inbound
 		db.Find(&inbounds)
@@ -635,6 +684,11 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 		if err := json.Unmarshal(b, &inbound); err != nil {
 			return errResp("INVALID_PARAMS", err.Error())
 		}
+		proxyPortMu.Lock()
+		defer proxyPortMu.Unlock()
+		if err := checkSingBoxPort(inbound.Port, "tcp"); err != nil {
+			return errResp("INVALID_PARAMS", err.Error())
+		}
 		if inbound.Tag == "" {
 			inbound.Tag = fmt.Sprintf("inbound-%d", inbound.Port)
 		}
@@ -663,6 +717,11 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 		b, _ := json.Marshal(req.Params)
 		_ = json.Unmarshal(b, &inbound)
 		inbound.ID = old.ID
+		proxyPortMu.Lock()
+		defer proxyPortMu.Unlock()
+		if err := checkSingBoxPort(inbound.Port, "tcp"); err != nil {
+			return errResp("INVALID_PARAMS", err.Error())
+		}
 		if err := db.Save(&inbound).Error; err != nil {
 			return errResp("UPDATE_FAILED", err.Error())
 		}
@@ -783,7 +842,12 @@ func executeAction(req actionReq, queryOnly bool) gin.H {
 		if id <= 0 {
 			return errResp("MISSING_ID", "id is required")
 		}
-		_ = db.Delete(&model.Certificate{}, id).Error
+		if err := deleteCertificateRecord(id); err != nil {
+			if err == errSingBoxCertInUse {
+				return errResp("CERT_IN_USE", err.Error())
+			}
+			return errResp("DELETE_FAILED", err.Error())
+		}
 		out["data"] = gin.H{"deleted": id}
 	case "cert.renew":
 		if queryOnly {

@@ -33,11 +33,22 @@ var (
 )
 
 func initDatabase() {
-	// 确保数据目录存在
-	os.MkdirAll("./data", 0755)
+	const databasePath = "./data/rx-ui.db"
+	if err := os.MkdirAll("./data", 0700); err != nil {
+		log.Fatalf("Failed to create data directory: %v", err)
+	}
+	// The database contains account credentials and generated TLS private keys.
+	file, err := os.OpenFile(databasePath, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		log.Fatalf("Failed to open database file: %v", err)
+	}
+	modeErr := file.Chmod(0600)
+	closeErr := file.Close()
+	if modeErr != nil || closeErr != nil {
+		log.Fatalf("Failed to secure database file: %v %v", modeErr, closeErr)
+	}
 
-	var err error
-	db, err = gorm.Open(sqlite.Open("./data/rx-ui.db"), &gorm.Config{})
+	db, err = gorm.Open(sqlite.Open(databasePath), &gorm.Config{})
 	if err != nil {
 		log.Fatalf("Failed to connect database: %v", err)
 	}
@@ -49,7 +60,9 @@ func initDatabase() {
 	sqlDB.SetMaxOpenConns(1)
 
 	// 自动迁移
-	db.AutoMigrate(&model.User{}, &model.Inbound{}, &model.Client{}, &model.Certificate{}, &model.FirewallRule{}, &model.Setting{}, &model.ControlAuditLog{}, &model.ChainedProxy{})
+	if err := db.AutoMigrate(&model.User{}, &model.Inbound{}, &model.Client{}, &model.Certificate{}, &model.FirewallRule{}, &model.Setting{}, &model.ControlAuditLog{}, &model.ChainedProxy{}, &model.SingBoxNode{}); err != nil {
+		log.Fatalf("Failed to migrate database: %v", err)
+	}
 
 	// 创建默认用户（如果不存在）
 	var count int64
@@ -127,19 +140,17 @@ func main() {
 		return
 	}
 
-	// 自动安装 Xray
-	if err := ensureXrayInstalled(); err != nil {
-		log.Printf("警告: Xray 安装失败: %v", err)
-	}
-
 	// 启动面板时自动启动 Xray（安装后/重启后无需手动启动）
-	xrayDesiredRunning.Store(true)
-	if err := startXray(); err != nil {
-		log.Printf("警告: Xray 自动启动失败: %v", err)
-		appendXrayEvent("ERROR", "boot-start", "面板启动时自动拉起 Xray 失败: "+err.Error())
-	} else {
-		log.Printf("Xray 已自动启动")
-		appendXrayEvent("INFO", "boot-start", "面板启动时已自动拉起 Xray")
+	if os.Getenv("RXUI_XRAY_DISABLED") != "1" {
+		xrayDesiredRunning.Store(true)
+		if err := startXray(); err != nil {
+			log.Printf("警告: Xray 自动启动失败: %v", err)
+			appendXrayEvent("ERROR", "boot-start", "面板启动时自动拉起 Xray 失败: "+err.Error())
+		} else {
+			log.Printf("Xray 已自动启动")
+			appendXrayEvent("INFO", "boot-start", "面板启动时已自动拉起 Xray")
+		}
+		startXrayWatchdog()
 	}
 
 	// 设置 Gin
@@ -166,6 +177,9 @@ func main() {
 		api.PUT("/inbounds/:id", handleUpdateInbound)
 		api.DELETE("/inbounds/:id", handleDeleteInbound)
 		api.POST("/inbounds/:id/resetTraffic", handleResetInboundTraffic)
+		api.GET("/sing-box/nodes", handleSingBoxList)
+		api.POST("/sing-box/nodes", handleSingBoxDeploy)
+		api.DELETE("/sing-box/nodes/:id", handleSingBoxDelete)
 
 		// 客户端 API（使用 /clients 独立路由）
 		api.GET("/clients", handleGetClients)    // ?inboundId=xxx
@@ -268,7 +282,7 @@ func main() {
 	// 启动后台任务
 	startTrafficSyncJob()
 	startCertRenewJob()
-	startXrayWatchdog()
+	startSingBoxWatchdog()
 	go reconcileFirewall()
 
 	// 启动服务器（优先级：PORT 环境变量 > settings.webPort > 默认 54321）
@@ -294,6 +308,7 @@ func main() {
 
 	log.Println("Shutting down...")
 	stopXray()
+	stopSingBox()
 	time.Sleep(1 * time.Second)
 	log.Println("Goodbye!")
 }

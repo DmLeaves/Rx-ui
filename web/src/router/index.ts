@@ -34,6 +34,11 @@ const routes: RouteRecordRaw[] = [
         component: Inbounds
       },
       {
+        path: 'quick-deploy',
+        name: 'SingBoxNodes',
+        component: () => import('@/views/SingBoxNodes.vue')
+      },
+      {
         path: 'clients',
         name: 'Clients',
         component: Clients

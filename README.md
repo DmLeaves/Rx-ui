@@ -21,6 +21,7 @@ Rx-ui 提供 Xray 的可视化管理能力，目标是简单、轻量、易部�
 - Xray 管理：启动 / 停止 / 重启 / 状态
 - 订阅与二维码：链接生成与分享
 - 防火墙管理：规则自动 Reconcile
+- 快速部署：Hysteria2、TUIC、AnyTLS，支持网页和签名控制接口
 
 ## 展示图
 
@@ -100,6 +101,28 @@ Environment="GOMEMLIMIT=24MiB" "RXUI_XRAY_GOMEMLIMIT=48MiB"
 ```
 
 这两个值分别是 Rx-ui 和其启动的 Xray 的 Go 内存软目标。操作系统、文件缓存、并发连接和证书续签也会占用内存。部署后可用 `systemctl show rx-ui -p MemoryCurrent -p MemoryPeak` 查看服务进程组的占用，并用实际连接数和协议验证峰值。
+
+### 快速部署 Hysteria2、TUIC 和 AnyTLS
+
+在 **快速部署** 选择协议和证书来源。端口留空会自动分配，凭据自动生成。Hysteria2 和 TUIC 使用 UDP，AnyTLS 使用 TCP。若主机另有云安全组，还需放行对应协议和端口。
+
+- **自动生成自签证书**。填写客户端可访问的域名或 IP，或采用当前面板地址。部署后下载客户端 JSON 并导入 sing-box，配置内已包含信任证书，可直接校验 TLS。自签证书有效期为一年。
+- **ACME 自动签发**。输入指向本机的域名或公网 IP，邮箱选填。sing-box 使用 HTTP-01 申请并续期，公网需能访问 TCP 80。签发成功后可复制链接或二维码，证书数据保存在 `data/sing-box-acme`。
+- **使用已有证书**。在证书管理中导入证书，部署时直接选择。连接地址和 SNI 默认使用证书域名。
+
+AI 通过现有的 Ed25519 控制接口部署。先读取 `/api/v1/control/manifest`，再通过 `/api/v1/control/exec` 调用 `singbox.deploy`，并提供 `requestId` 供重试使用。
+
+```json
+{
+  "requestId": "deploy-hy2-001",
+  "action": "singbox.deploy",
+  "params": { "protocol": "hysteria2", "tlsMode": "self-signed", "host": "node.example.com" }
+}
+```
+
+`protocol` 也可为 `tuic` 或 `anytls`。选择 `acme` 时可传 `acmeEmail`，选择 `existing` 时用 `cert.list` 获取 `certificateId`。动作返回实际端口、完整客户端配置 `clientConfig` 和出站配置 `clientOutbound`。公信证书模式也提供分享链接。可通过 `singbox.list` 查询运行状态，并通过 `singbox.delete` 删除节点。分享链接和配置内含节点凭据。
+
+首次部署时，Linux amd64 和 arm64 会自动下载并校验固定版本的 sing-box。已有二进制可用 `RXUI_SING_BOX_BIN` 指定绝对路径。所有节点共用一个进程，删除最后一个节点后该进程退出。专门运行这三个协议的 128 MiB 主机可在 systemd 配置中设置 `Environment=RXUI_XRAY_DISABLED=1`，使面板只启动 sing-box。`RXUI_SING_BOX_GOMEMLIMIT` 可调整 sing-box 的 Go 内存软目标，默认 `32MiB`。
 
 ## 致谢
 

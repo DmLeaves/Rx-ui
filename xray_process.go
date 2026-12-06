@@ -216,6 +216,9 @@ func handleXrayRestart(c *gin.Context) {
 }
 
 func startXray() error {
+	if os.Getenv("RXUI_XRAY_DISABLED") == "1" {
+		return fmt.Errorf("Xray 已通过 RXUI_XRAY_DISABLED 禁用")
+	}
 	xrayMu.Lock()
 	defer xrayMu.Unlock()
 	if xrayProcess != nil {

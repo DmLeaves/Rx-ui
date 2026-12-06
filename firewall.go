@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"rxui/internal/model"
@@ -18,6 +19,8 @@ type desiredRule struct {
 	source   string
 	action   string
 }
+
+var firewallMu sync.Mutex
 
 func detectFirewallProvider() string {
 	if _, err := exec.LookPath("ufw"); err == nil {
@@ -45,6 +48,12 @@ func buildDesiredFirewallRules() []desiredRule {
 	for _, inb := range inbounds {
 		id := inb.ID
 		rules = append(rules, desiredRule{scope: model.FirewallScopeInbound, refID: &id, port: inb.Port, protocol: "tcp", source: "any", action: "allow"})
+	}
+	var singBoxNodes []model.SingBoxNode
+	db.Select("id", "port", "protocol").Find(&singBoxNodes)
+	for _, node := range singBoxNodes {
+		id := node.ID
+		rules = append(rules, desiredRule{scope: model.FirewallScopeSingBox, refID: &id, port: node.Port, protocol: node.Network(), source: "any", action: "allow"})
 	}
 
 	var customs []model.FirewallRule
@@ -111,6 +120,8 @@ func revokeRule(provider string, fr model.FirewallRule) error {
 }
 
 func reconcileFirewall() (int, int, error) {
+	firewallMu.Lock()
+	defer firewallMu.Unlock()
 	provider := detectFirewallProvider()
 	desired := buildDesiredFirewallRules()
 
@@ -150,6 +161,22 @@ func reconcileFirewall() (int, int, error) {
 	for k, e := range existingMap {
 		if _, ok := desiredMap[k]; ok {
 			continue
+		}
+		if e.Scope == model.FirewallScopeSingBox {
+			if e.Status == model.FirewallStatusStale {
+				continue
+			}
+			stillNeeded := false
+			for _, rule := range desired {
+				if rule.port == e.Port && rule.protocol == e.Protocol && rule.source == e.Source && rule.action == e.Action {
+					stillNeeded = true
+					break
+				}
+			}
+			if stillNeeded {
+				db.Model(&e).Update("status", model.FirewallStatusStale)
+				continue
+			}
 		}
 		err := revokeRule(provider, e)
 		if err != nil {

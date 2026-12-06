@@ -26,6 +26,12 @@ func handleCreateInbound(c *gin.Context) {
 	if inbound.Tag == "" {
 		inbound.Tag = fmt.Sprintf("inbound-%d", inbound.Port)
 	}
+	proxyPortMu.Lock()
+	defer proxyPortMu.Unlock()
+	if err := checkSingBoxPort(inbound.Port, "tcp"); err != nil {
+		c.JSON(409, gin.H{"code": 1, "message": err.Error()})
+		return
+	}
 	if err := db.Create(&inbound).Error; err != nil {
 		c.JSON(500, gin.H{"code": 1, "message": "创建失败: " + err.Error()})
 		return
@@ -57,6 +63,12 @@ func handleUpdateInbound(c *gin.Context) {
 		return
 	}
 	inbound.ID = oldInbound.ID
+	proxyPortMu.Lock()
+	defer proxyPortMu.Unlock()
+	if err := checkSingBoxPort(inbound.Port, "tcp"); err != nil {
+		c.JSON(409, gin.H{"code": 1, "message": err.Error()})
+		return
+	}
 	if err := db.Save(&inbound).Error; err != nil {
 		c.JSON(500, gin.H{"code": 1, "message": "更新失败: " + err.Error()})
 		return

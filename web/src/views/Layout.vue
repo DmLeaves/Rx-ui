@@ -3,7 +3,7 @@ import { h, computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { NLayout, NLayoutSider, NLayoutHeader, NLayoutContent, NMenu, NButton, NIcon, NSpace, NSwitch } from 'naive-ui'
 import type { MenuOption } from 'naive-ui'
-import { HomeOutline, ServerOutline, PeopleOutline, ShieldCheckmarkOutline, SettingsOutline, LogOutOutline, SunnyOutline, MoonOutline, PersonCircleOutline, GitNetworkOutline } from '@vicons/ionicons5'
+import { HomeOutline, ServerOutline, PeopleOutline, ShieldCheckmarkOutline, SettingsOutline, LogOutOutline, SunnyOutline, MoonOutline, PersonCircleOutline, GitNetworkOutline, RocketOutline } from '@vicons/ionicons5'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
 
@@ -23,6 +23,11 @@ const menuOptions: MenuOption[] = [
     label: () => h(RouterLink, { to: '/inbounds' }, { default: () => '入站规则' }),
     key: 'Inbounds',
     icon: () => h(NIcon, null, { default: () => h(ServerOutline) })
+  },
+  {
+    label: () => h(RouterLink, { to: '/quick-deploy' }, { default: () => '快速部署' }),
+    key: 'SingBoxNodes',
+    icon: () => h(NIcon, null, { default: () => h(RocketOutline) })
   },
   {
     label: () => h(RouterLink, { to: '/clients' }, { default: () => '客户端' }),

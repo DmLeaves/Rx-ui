@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -167,8 +168,19 @@ func handleReloadCertificate(c *gin.Context) {
 }
 
 func handleDeleteCertificate(c *gin.Context) {
-	id := c.Param("id")
-	db.Delete(&model.Certificate{}, id)
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(400, gin.H{"code": 1, "message": "证书 ID 无效"})
+		return
+	}
+	if err := deleteCertificateRecord(id); err != nil {
+		status := 500
+		if err == errSingBoxCertInUse {
+			status = 409
+		}
+		c.JSON(status, gin.H{"code": 1, "message": err.Error()})
+		return
+	}
 	c.JSON(200, gin.H{"code": 0, "message": "删除成功"})
 }
 

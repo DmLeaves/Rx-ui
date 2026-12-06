@@ -9,6 +9,7 @@ type FirewallStatus string
 const (
 	FirewallScopePanel   FirewallScope = "panel"
 	FirewallScopeInbound FirewallScope = "inbound"
+	FirewallScopeSingBox FirewallScope = "singbox"
 	FirewallScopeCustom  FirewallScope = "custom"
 
 	FirewallStatusPending FirewallStatus = "pending"
