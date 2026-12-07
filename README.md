@@ -33,6 +33,8 @@ Rx-ui 提供 Xray 入站管理和基于 sing-box 的多协议快速部署。
 
 ### 方式一：一键安装（推荐）
 
+支持 systemd 和 Alpine/OpenRC，安装时会自动检测服务管理器。
+
 ```bash
 bash <(curl -Ls https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install.sh)
 ```

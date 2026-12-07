@@ -14,7 +14,29 @@ REPO="${RX_UI_REPO:-DmLeaves/Rx-ui}"
 TAG="${RX_UI_TAG:-latest}"
 SKIP_SYSTEMD="${RX_UI_SKIP_SYSTEMD:-0}"
 INSTALL_VERSION="$TAG"
-MEMORY_CONFIG="/etc/systemd/system/${SERVICE_NAME}.service.d/20-rx-ui-memory.conf"
+
+if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null; then
+  SERVICE_MANAGER=systemd
+elif command -v rc-service >/dev/null && command -v rc-update >/dev/null && command -v supervise-daemon >/dev/null; then
+  SERVICE_MANAGER=openrc
+elif [[ "$SKIP_SYSTEMD" == "1" ]]; then
+  SERVICE_MANAGER=systemd
+else
+  echo '未检测到可用的 systemd 或 OpenRC。' >&2
+  exit 1
+fi
+
+if [[ "$SERVICE_MANAGER" == "openrc" ]]; then
+  SERVICE_FILE="/etc/init.d/${SERVICE_NAME}"
+  MEMORY_CONFIG="/etc/conf.d/${SERVICE_NAME}"
+  SERVICE_SOURCE=rx-ui.openrc
+  SERVICE_MODE=755
+else
+  SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+  MEMORY_CONFIG="/etc/systemd/system/${SERVICE_NAME}.service.d/20-rx-ui-memory.conf"
+  SERVICE_SOURCE=rx-ui.service
+  SERVICE_MODE=644
+fi
 
 arch=$(uname -m)
 case "$arch" in
@@ -23,6 +45,15 @@ case "$arch" in
   *) echo -e "${red}不支持的架构: ${arch}${plain}"; exit 1 ;;
 esac
 
+saved_setting() {
+  [[ -f "$MEMORY_CONFIG" ]] || return 0
+  if [[ "$SERVICE_MANAGER" == "openrc" ]]; then
+    sed -n "s/^export ${1}=\"\([^\"]*\)\"$/\1/p" "$MEMORY_CONFIG"
+  else
+    sed -n "s/^Environment=\"${1}=\([^\"]*\)\"$/\1/p" "$MEMORY_CONFIG"
+  fi
+}
+
 valid_memory_target() {
   [[ "$1" == "off" || "$1" =~ ^[1-9][0-9]{0,11}$ ]]
 }
@@ -30,12 +61,10 @@ valid_memory_target() {
 read_memory_target() {
   local label="$1" env_name="$2" setting="$3" default_mib="$4" saved value
 
-  if [[ -f "$MEMORY_CONFIG" ]]; then
-    saved=$(sed -n "s/^Environment=\"${setting}=\([^\"]*\)\"$/\1/p" "$MEMORY_CONFIG")
-    saved=${saved%MiB}
-    if valid_memory_target "$saved"; then
-      default_mib="$saved"
-    fi
+  saved=$(saved_setting "$setting")
+  saved=${saved%MiB}
+  if valid_memory_target "$saved"; then
+    default_mib="$saved"
   fi
 
   value=${!env_name-}
@@ -66,7 +95,7 @@ read_memory_target() {
 
 read_core_mode() {
   local default_mode=hybrid value
-  if [[ -f "$MEMORY_CONFIG" ]] && grep -qx 'Environment="RXUI_XRAY_DISABLED=1"' "$MEMORY_CONFIG"; then
+  if [[ "$(saved_setting RXUI_XRAY_DISABLED)" == "1" ]]; then
     default_mode=sing-box
   fi
 
@@ -143,63 +172,59 @@ setup_swap() {
 
 setup_swap
 
-mkdir -p /usr/local
-cd /usr/local
-
 if [[ "$TAG" == "latest" ]]; then
-  ASSET_URL="https://github.com/${REPO}/releases/latest/download/rx-ui-linux-${arch}.tar.gz"
   echo -e "${green}下载 Rx-ui latest (${arch})...${plain}"
   INSTALL_VERSION=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
   [[ -z "$INSTALL_VERSION" ]] && INSTALL_VERSION="latest"
 else
-  ASSET_URL="https://github.com/${REPO}/releases/download/${TAG}/rx-ui-linux-${arch}.tar.gz"
   echo -e "${green}下载 Rx-ui ${TAG} (${arch})...${plain}"
 fi
 
-wget -4 -O rx-ui-linux-${arch}.tar.gz "${ASSET_URL}"
-
-# 升级时保留数据
-if [[ -d "${APP_DIR}" ]]; then
-  echo -e "${yellow}检测到旧版本，保留 data/ 并升级...${plain}"
-  mkdir -p /tmp/rx-ui-upgrade-backup
-  if [[ -d "${APP_DIR}/data" ]]; then
-    rm -rf /tmp/rx-ui-upgrade-backup/data
-    cp -a "${APP_DIR}/data" /tmp/rx-ui-upgrade-backup/data
-  fi
-  if [[ "$SKIP_SYSTEMD" != "1" ]]; then
-    systemctl stop ${SERVICE_NAME} 2>/dev/null || true
-  fi
-  rm -rf "${APP_DIR}"
+SCRIPT_REF="$INSTALL_VERSION"
+if [[ "$INSTALL_VERSION" == "latest" ]]; then
+  SCRIPT_REF=main
+  ASSET_URL="https://github.com/${REPO}/releases/latest/download/rx-ui-linux-${arch}.tar.gz"
+else
+  ASSET_URL="https://github.com/${REPO}/releases/download/${INSTALL_VERSION}/rx-ui-linux-${arch}.tar.gz"
 fi
 
-mkdir -p "${APP_DIR}"
-tar -xzf rx-ui-linux-${arch}.tar.gz -C "${APP_DIR}"
-rm -f rx-ui-linux-${arch}.tar.gz
-
-# 兼容历史/当前不同打包名
-if [[ -f "${APP_DIR}/rx-ui" ]]; then
-  chmod +x "${APP_DIR}/rx-ui"
-elif [[ -f "${APP_DIR}/rx-ui-linux-${arch}" ]]; then
-  mv "${APP_DIR}/rx-ui-linux-${arch}" "${APP_DIR}/rx-ui"
-  chmod +x "${APP_DIR}/rx-ui"
+# Download and unpack before changing files or stopping a running service.
+mkdir -p /usr/local
+stage=$(mktemp -d /usr/local/.rx-ui-install.XXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+script_base="https://raw.githubusercontent.com/${REPO}/${SCRIPT_REF}"
+curl -fsSL --retry 2 -o "$stage/asset.tar.gz" "$ASSET_URL"
+curl -fsSL --retry 2 -o "$stage/service" "$script_base/$SERVICE_SOURCE"
+curl -fsSL --retry 2 -o "$stage/Rx-ui" "$script_base/Rx-ui.sh"
+tar -xzf "$stage/asset.tar.gz" -C "$stage"
+if [[ -f "$stage/rx-ui" ]]; then
+  panel_binary="$stage/rx-ui"
+elif [[ -f "$stage/rx-ui-linux-${arch}" ]]; then
+  panel_binary="$stage/rx-ui-linux-${arch}"
 else
-  echo -e "${red}安装失败:${plain} 解压后未找到可执行文件（期望 rx-ui 或 rx-ui-linux-${arch}）"
+  echo '安装包中缺少 Rx-ui 可执行文件。' >&2
   exit 1
 fi
+chmod 755 "$panel_binary"
 
-if [[ -d /tmp/rx-ui-upgrade-backup/data ]]; then
-  mkdir -p "${APP_DIR}/data"
-  cp -a /tmp/rx-ui-upgrade-backup/data/. "${APP_DIR}/data/"
+if [[ -d "$APP_DIR" ]]; then
+  echo '检测到旧版本，保留 data/ 并升级。'
 fi
-
-echo "$INSTALL_VERSION" > "${APP_DIR}/VERSION"
-
-SCRIPT_REF="$INSTALL_VERSION"
-[[ "$SCRIPT_REF" == "latest" ]] && SCRIPT_REF="main"
-
-wget -4 -O /etc/systemd/system/${SERVICE_NAME}.service "https://raw.githubusercontent.com/${REPO}/${SCRIPT_REF}/rx-ui.service"
-wget -4 -O /usr/bin/Rx-ui "https://raw.githubusercontent.com/${REPO}/${SCRIPT_REF}/Rx-ui.sh"
-chmod +x /usr/bin/Rx-ui
+if [[ "$SKIP_SYSTEMD" != "1" && -f "$SERVICE_FILE" ]]; then
+  if [[ "$SERVICE_MANAGER" == "openrc" ]]; then
+    rc-service --ifstarted "$SERVICE_NAME" stop
+  else
+    systemctl stop "$SERVICE_NAME"
+  fi
+fi
+mkdir -p "$APP_DIR" "${SERVICE_FILE%/*}"
+if [[ -x "$APP_DIR/rx-ui" && "$(cat "$APP_DIR/VERSION" 2>/dev/null || true)" != "$INSTALL_VERSION" ]]; then
+  rm -f "$APP_DIR/bin/xray" "$APP_DIR/bin/sing-box" "$APP_DIR/bin/sing-box-musl"
+fi
+mv -f "$panel_binary" "$APP_DIR/rx-ui"
+echo "$INSTALL_VERSION" > "$APP_DIR/VERSION"
+install -m "$SERVICE_MODE" "$stage/service" "$SERVICE_FILE"
+install -m 755 "$stage/Rx-ui" /usr/bin/Rx-ui
 ln -sf /usr/bin/Rx-ui /usr/bin/rx-ui
 
 install_memory_settings() {
@@ -207,8 +232,15 @@ install_memory_settings() {
   [[ "$CORE_MODE" == "sing-box" ]] && xray_disabled=1
   mkdir -p "${MEMORY_CONFIG%/*}"
   tmp=$(mktemp "${MEMORY_CONFIG}.XXXXXX")
-  if ! printf '[Service]\nEnvironment="GOMEMLIMIT=%s"\nEnvironment="RXUI_SING_BOX_GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_DISABLED=%s"\n' \
-    "$PANEL_MEMORY" "$SING_BOX_MEMORY" "$XRAY_MEMORY" "$xray_disabled" > "$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$MEMORY_CONFIG"; then
+  if ! {
+    if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+      printf '[Service]\nEnvironment="GOMEMLIMIT=%s"\nEnvironment="RXUI_SING_BOX_GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_GOMEMLIMIT=%s"\nEnvironment="RXUI_XRAY_DISABLED=%s"\n' \
+        "$PANEL_MEMORY" "$SING_BOX_MEMORY" "$XRAY_MEMORY" "$xray_disabled"
+    else
+      printf 'export GOMEMLIMIT="%s"\nexport RXUI_SING_BOX_GOMEMLIMIT="%s"\nexport RXUI_XRAY_GOMEMLIMIT="%s"\nexport RXUI_XRAY_DISABLED="%s"\n' \
+        "$PANEL_MEMORY" "$SING_BOX_MEMORY" "$XRAY_MEMORY" "$xray_disabled"
+    fi
+  } > "$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$MEMORY_CONFIG"; then
     rm -f "$tmp"
     return 1
   fi
@@ -217,7 +249,10 @@ install_memory_settings() {
 install_memory_settings
 
 if [[ "$SKIP_SYSTEMD" == "1" ]]; then
-  echo -e "${yellow}跳过 systemd 操作（RX_UI_SKIP_SYSTEMD=1）${plain}"
+  echo -e "${yellow}跳过服务启动（RX_UI_SKIP_SYSTEMD=1）${plain}"
+elif [[ "$SERVICE_MANAGER" == "openrc" ]]; then
+  rc-update add "$SERVICE_NAME" default
+  rc-service "$SERVICE_NAME" start
 else
   systemctl daemon-reload
   systemctl enable ${SERVICE_NAME}
@@ -227,7 +262,7 @@ fi
 echo -e "${green}安装完成${plain}"
 echo "------------------------------------------"
 echo "命令行菜单: Rx-ui"
-echo "服务名称: ${SERVICE_NAME}"
+echo "服务名称: ${SERVICE_NAME} (${SERVICE_MANAGER})"
 echo "内核模式: ${CORE_MODE}"
 echo "内存软目标: Rx-ui ${PANEL_MEMORY}，sing-box ${SING_BOX_MEMORY}"
 [[ "$CORE_MODE" == "hybrid" ]] && echo "Xray 内存软目标: ${XRAY_MEMORY}"

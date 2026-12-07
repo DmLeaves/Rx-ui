@@ -29,21 +29,46 @@ get_installed_version() {
   [[ -f "${APP_DIR}/VERSION" ]] && cat "${APP_DIR}/VERSION" || echo "unknown"
 }
 
-start_panel(){ systemctl start "$SERVICE_NAME"; logi "已启动"; }
-stop_panel(){ systemctl stop "$SERVICE_NAME"; logi "已停止"; }
+uses_openrc(){
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null; then
+    return 1
+  fi
+  [[ -x "/etc/init.d/$SERVICE_NAME" ]] && command -v rc-service >/dev/null
+}
+
+service_action(){
+  if uses_openrc; then
+    rc-service "$SERVICE_NAME" "$1"
+  else
+    systemctl "$1" "$SERVICE_NAME" "${@:2}"
+  fi
+}
+
+start_panel(){ service_action start && logi "已启动"; }
+stop_panel(){ service_action stop && logi "已停止"; }
 restart_panel(){
-  if systemctl restart "$SERVICE_NAME"; then
+  if service_action restart; then
     logi "服务已重启"
   else
     loge "服务重启失败，请用 Rx-ui status 查看状态"
     return 1
   fi
 }
-status_panel(){ systemctl status "$SERVICE_NAME" --no-pager -l; }
-logs_panel(){ journalctl -u "$SERVICE_NAME" -e --no-pager -n 100; }
+status_panel(){ service_action status --no-pager -l; }
+logs_panel(){
+  if uses_openrc; then
+    tail -n 100 /var/log/rx-ui.log
+  else
+    journalctl -u "$SERVICE_NAME" -e --no-pager -n 100
+  fi
+}
 
-enable_panel(){ systemctl enable "$SERVICE_NAME"; }
-disable_panel(){ systemctl disable "$SERVICE_NAME"; }
+enable_panel(){
+  if uses_openrc; then rc-update add "$SERVICE_NAME" default; else service_action enable; fi
+}
+disable_panel(){
+  if uses_openrc; then rc-update del "$SERVICE_NAME" default; else service_action disable; fi
+}
 
 set_port(){
   local port
@@ -67,17 +92,22 @@ show_setting(){ run_app setting -show; }
 update_panel(){
   read -rp "确认升级到最新版本? [y/N]: " c
   [[ "$c" =~ ^[Yy]$ ]] || return
-  bash <(curl -Ls https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install.sh)
+  local installer
+  installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install.sh) || return
+  bash -c "$installer"
 }
 
 uninstall_panel(){
   read -rp "确认卸载 Rx-ui? [y/N]: " c
   [[ "$c" =~ ^[Yy]$ ]] || return
-  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-  systemctl disable "$SERVICE_NAME" 2>/dev/null || true
-  rm -f /etc/systemd/system/${SERVICE_NAME}.service
-  rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/20-rx-ui-memory.conf"
-  systemctl daemon-reload
+  service_action stop 2>/dev/null || true
+  disable_panel 2>/dev/null || true
+  if uses_openrc; then
+    rm -f "/etc/init.d/$SERVICE_NAME" "/etc/conf.d/$SERVICE_NAME"
+  else
+    rm -f "/etc/systemd/system/$SERVICE_NAME.service" "/etc/systemd/system/$SERVICE_NAME.service.d/20-rx-ui-memory.conf"
+    systemctl daemon-reload
+  fi
   rm -rf "$APP_DIR"
   rm -f /usr/bin/Rx-ui /usr/bin/rx-ui
   logi "已卸载"
@@ -131,7 +161,7 @@ show_menu(){
       8) check_install && set_port ;;
       9) check_install && reset_admin ;;
       10) check_install && show_setting ;;
-      11) update_panel ; exit 0 ;;
+      11) update_panel ; exit $? ;;
       12) uninstall_panel ; exit 0 ;;
       *) loge "请输入 0-12" ;;
     esac

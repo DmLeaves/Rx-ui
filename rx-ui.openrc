@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+
+description="Rx-ui Service"
+command=/usr/local/rx-ui/rx-ui
+directory=/usr/local/rx-ui
+supervisor=supervise-daemon
+respawn_delay=3
+output_log=/var/log/rx-ui.log
+error_log=/var/log/rx-ui.log
+
+depend() {
+  after networking
+  use net
+}
+
+start_pre() {
+  checkpath --file --mode 0600 "$output_log"
+}
