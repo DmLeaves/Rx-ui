@@ -12,12 +12,12 @@ Rx-ui 无面板安装
 
   --control URL             RXControl 域名或完整登记地址
   --authorization TOKEN     登记令牌，可带 Bearer 前缀，也可用 RXCONTROL_TOKEN
-  --protocol TYPE          hysteria2（默认）、tuic、anytls
+  --protocol TYPE          hysteria2（默认）、vless（原生 TCP + REALITY + Vision）、anytls、tuic
   --start MODE             auto（默认）、systemd、openrc、background
   --host HOST              客户端访问的公网域名或 IP，省略时尝试识别公网 IP
   --port PORT              本机监听端口，默认 443
   --public-port PORT       转发后的公网端口，默认与监听端口相同
-  --sni NAME               Hysteria2 自签默认为 tls，已有证书填写其域名或 IP
+  --sni NAME               可留空。自签 Hysteria2 用 tls，VLESS 用 www.microsoft.com，证书模式按证书选择
   --cert FILE --key FILE    指定已有证书和私钥，TUIC 和 AnyTLS 使用此方式
   --name NAME              分享链接名称，默认使用主机名和协议名
   --node-id ID             登记编号，默认生成并保留
@@ -33,6 +33,7 @@ authorization=${RXCONTROL_TOKEN:-}
 unset RXCONTROL_TOKEN
 protocol= backend= host= port= public_port= sni= cert_input= key_input= name= node_id=
 report_only=0
+sni_supplied=0
 interactive=0
 [[ ! -t 0 ]] || interactive=1
 tags=()
@@ -44,7 +45,7 @@ while (( $# )); do
     --report-only) report_only=1; shift; continue ;;
     --non-interactive) interactive=0; shift; continue ;;
     --control|--authorization|--protocol|--start|--host|--port|--public-port|--sni|--cert|--key|--name|--node-id|--tag)
-      [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数值"
+      [[ $# -ge 2 && ( -n "$2" || "$1" == --sni ) ]] || die "$1 缺少参数值"
       case "$1" in
         --control) control=$2 ;;
         --authorization) authorization=$2 ;;
@@ -53,7 +54,7 @@ while (( $# )); do
         --host) host=$2 ;;
         --port) port=$2 ;;
         --public-port) public_port=$2 ;;
-        --sni) sni=$2 ;;
+        --sni) sni=$2; sni_supplied=1 ;;
         --cert) cert_input=$2 ;;
         --key) key_input=$2 ;;
         --name) name=$2 ;;
@@ -301,7 +302,7 @@ main() {
   fi
   [[ "$authorization" =~ ^[A-Za-z0-9_-]{43}$ ]] || die '请用 RXCONTROL_TOKEN 或 --authorization 提供登记令牌'
 
-  local previous_backend previous_port previous_public_port share_uri tls_mode
+  local previous_backend previous_port previous_public_port previous_protocol previous_tls_mode share_uri tls_mode
   previous_backend=$(read_state backend)
   if [[ -n "$previous" ]]; then
     case "$previous_backend" in systemd|openrc|background) ;; *) die '已保存的启动方式无效' ;; esac
@@ -326,11 +327,16 @@ main() {
     return
   fi
 
-  protocol=${protocol:-$(read_state protocol)}
-  case "${protocol:-hysteria2}" in
+  previous_protocol=$(read_state protocol)
+  previous_tls_mode=$(read_state tlsMode)
+  if [[ -z "$protocol" ]]; then
+    protocol=$(prompt '节点协议（hysteria2 / vless / anytls / tuic）' "${previous_protocol:-hysteria2}")
+  fi
+  case "$protocol" in
     hy2|hysteria2) protocol=hysteria2 ;;
+    vless|reality|vless-reality) protocol=vless ;;
     tuic|anytls) ;;
-    *) die '此安装器支持 hysteria2、tuic 和 anytls' ;;
+    *) die '此安装器支持 hysteria2、vless、anytls 和 tuic' ;;
   esac
   backend=${backend:-${previous_backend:-auto}}
   resolve_backend || exit 1
@@ -346,18 +352,7 @@ main() {
     public_port=$previous_public_port
   fi
   public_port=$(read_port "${public_port:-$port}") || exit 1
-  if [[ -z "$sni" ]]; then
-    local default_sni=$host saved_sni
-    if [[ "$protocol" == hysteria2 && -z "$cert_input" && -z "$key_input" ]]; then default_sni=tls; fi
-    saved_sni=$(read_state sni)
-    sni=$(prompt 'TLS SNI' "${saved_sni:-$default_sni}")
-  fi
-  sni=$(host_value "$sni" 'TLS SNI') || exit 1
-  if [[ "$protocol" != hysteria2 && "$(read_state tlsMode || true)" != trusted ]]; then
-    if [[ -z "$cert_input" ]]; then cert_input=$(prompt '受信任的 TLS 证书链文件' ''); fi
-    if [[ -z "$key_input" ]]; then key_input=$(prompt 'TLS 私钥文件' ''); fi
-    [[ -n "$cert_input" && -n "$key_input" ]] || die 'TUIC 和 AnyTLS 需提供 --cert 与 --key'
-  fi
+  configure_protocol_tls "$previous_protocol" "$previous_tls_mode"
   node_id=${node_id:-$(read_state nodeId)}
   node_id=${node_id:-rxui-$(openssl rand -hex 16)}
   name=${name:-$(read_state name)}
@@ -369,6 +364,7 @@ main() {
   if [[ "$host" == *:* ]] || grep -qs . /proc/net/if_inet6; then listen=::; fi
   work=$(mktemp -d "$root/.node-XXXXXX")
   prepare_protocol
+  write_core_config
   write_registration "$share_uri" "$work/report.json"
   jq -n --arg control "$control" --arg nodeId "$node_id" --arg name "$name" --arg host "$host" --arg sni "$sni" \
     --arg protocol "$protocol" --arg backend "$backend" --arg port "$port" --arg publicPort "$public_port" \
@@ -382,6 +378,62 @@ main() {
 
 protocol_uri_encode() {
   printf '%s' "$1" | jq -sRr @uri
+}
+
+configure_protocol_tls() {
+  local previous_protocol=$1 previous_tls_mode=$2 default_sni saved_sni= certificate=
+  if [[ "$protocol" == vless ]]; then
+    [[ -z "$cert_input" && -z "$key_input" ]] || die 'VLESS + REALITY 无需提供 --cert 或 --key'
+    default_sni=www.microsoft.com
+  else
+    if [[ "$protocol" != hysteria2 && "$previous_tls_mode" != trusted ]]; then
+      if [[ -z "$cert_input" ]]; then cert_input=$(prompt '受信任的 TLS 证书链文件' ''); fi
+      if [[ -z "$key_input" ]]; then key_input=$(prompt 'TLS 私钥文件' ''); fi
+      [[ -n "$cert_input" && -n "$key_input" ]] || die 'TUIC 和 AnyTLS 需提供 --cert 与 --key'
+    fi
+    certificate=$cert_input
+    if [[ -z "$certificate" && "$previous_tls_mode" == trusted ]]; then certificate="$previous/cert.pem"; fi
+    if [[ -n "$certificate" ]]; then
+      default_sni=$(certificate_default_sni "$certificate")
+    else
+      default_sni=tls
+    fi
+  fi
+
+  if (( sni_supplied )); then
+    sni=${sni:-$default_sni}
+  else
+    if [[ "$protocol" == "$previous_protocol" && -z "$cert_input" ]]; then saved_sni=$(read_state sni); fi
+    sni=$(prompt 'TLS SNI（可留空）' "${saved_sni:-$default_sni}")
+  fi
+  sni=$(host_value "$sni" 'TLS SNI') || exit 1
+  if [[ "$protocol" == vless && ( "$sni" != *.* || "$sni" == *:* || "$sni" =~ ^[0-9]+(\.[0-9]+){3}$ ) ]]; then
+    die 'VLESS + REALITY 的 SNI 须为可通过 TCP 443 访问、支持 TLS 1.3 的域名'
+  fi
+}
+
+certificate_default_sni() {
+  local certificate="$1" sni=$host cert_san san_marker alternative
+  local -a verify_identity
+  if [[ -r "$certificate" ]]; then
+    protocol_certificate_options
+    if protocol_has_san "$certificate" && openssl verify -partial_chain -trusted "$certificate" "${verify_identity[@]}" "$certificate" >/dev/null 2>&1; then
+      printf '%s\n' "$host"
+      return
+    fi
+    alternative=$(openssl x509 -in "$certificate" -noout -ext subjectAltName 2>/dev/null | awk -F ',' '
+      {
+        for (i=1; i<=NF; i++) {
+          value=$i
+          sub(/^[[:space:]]+/, "", value)
+          if (dns == "" && value ~ /^DNS:[a-zA-Z0-9.-]+$/) dns=substr(value, 5)
+          if (ip == "" && value ~ /^IP Address:[a-fA-F0-9:.]+$/) ip=substr(value, 12)
+        }
+      }
+      END { print (dns != "" ? dns : ip) }
+    ') || alternative=
+  fi
+  printf '%s\n' "${alternative:-$host}"
 }
 
 protocol_certificate_options() {
@@ -431,11 +483,70 @@ protocol_reuse_self_signed() {
       -trusted "$certificate" "$certificate" >/dev/null 2>&1
 }
 
+protocol_uuid() {
+  local hex
+  hex=$(openssl rand -hex 16) || return 1
+  printf '%s-%s-4%s-8%s-%s\n' "${hex:0:8}" "${hex:8:4}" "${hex:13:3}" "${hex:17:3}" "${hex:20:12}"
+}
+
+protocol_link_host() {
+  if [[ "$host" == *:* ]]; then printf '[%s]' "$host"; else printf '%s' "$host"; fi
+}
+
+write_core_config() {
+  jq '{
+    log: {level: "info"},
+    inbounds: [.],
+    outbounds: [{type: "direct", tag: "direct"}],
+    dns: {servers: [{type: "local", tag: "system"}]},
+    route: {final: "direct", rules: [{action: "resolve", server: "system"}, {ip_is_private: true, action: "reject"}]}
+  }' "$work/inbound.json" > "$work/config.json" || die '生成 sing-box 配置失败'
+  rm -f -- "$work/inbound.json"
+}
+
+prepare_reality() {
+  local uuid= private_key= public_key= short_id= keypair
+  local uuid_pattern='^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'
+  local key_pattern='^[A-Za-z0-9_-]{43}$'
+  local flow=xtls-rprx-vision
+  if [[ -n "$previous" && -f "$previous/reality-public-key" ]]; then
+    uuid=$(jq -er '.inbounds[0] | select(.type == "vless") | .users[0].uuid' "$previous/config.json")
+    private_key=$(jq -er '.inbounds[0].tls.reality.private_key' "$previous/config.json")
+    public_key=$(<"$previous/reality-public-key")
+    short_id=$(jq -er '.inbounds[0].tls.reality.short_id[0]' "$previous/config.json")
+    [[ "$uuid" =~ $uuid_pattern && "$private_key" =~ $key_pattern && "$public_key" =~ $key_pattern && "$short_id" =~ ^[a-fA-F0-9]{16}$ ]] || die '已有 REALITY 凭据无效'
+  else
+    ensure_core
+    uuid=$(protocol_uuid) || die '生成 VLESS UUID 失败'
+    keypair=$(GOMEMLIMIT="$RXUI_CORE_GOMEMLIMIT" "$core_bin" generate reality-keypair) || die '生成 REALITY 密钥失败'
+    private_key=$(sed -n 's/^PrivateKey:[[:space:]]*//p' <<< "$keypair")
+    public_key=$(sed -n 's/^PublicKey:[[:space:]]*//p' <<< "$keypair")
+    [[ "$private_key" =~ $key_pattern && "$public_key" =~ $key_pattern ]] || die 'sing-box 返回了无效的 REALITY 密钥'
+    short_id=$(openssl rand -hex 8) || die '生成 REALITY Short ID 失败'
+  fi
+
+  printf '%s\n' "$public_key" > "$work/reality-public-key"
+  printf '%s' "$uuid" > "$work/.vless-uuid"
+  printf '%s' "$private_key" > "$work/.reality-private"
+  jq -n --arg node_id "$node_id" --arg listen "$listen" --argjson port "$port" --arg sni "$sni" --arg flow "$flow" \
+    --rawfile uuid "$work/.vless-uuid" --rawfile private_key "$work/.reality-private" --arg short_id "$short_id" '{
+      type: "vless", tag: $node_id, listen: $listen, listen_port: $port,
+      users: [{name: $node_id, uuid: $uuid, flow: $flow}],
+      tls: {enabled: true, server_name: $sni, reality: {
+        enabled: true, handshake: {server: $sni, server_port: 443}, private_key: $private_key, short_id: [$short_id]
+      }}
+    }' > "$work/inbound.json" || die '生成 VLESS + REALITY 配置失败'
+  rm -f -- "$work/.vless-uuid" "$work/.reality-private"
+  tls_mode=reality
+  share_uri="vless://$uuid@$(protocol_link_host):$public_port?encryption=none&flow=$flow&security=reality&type=tcp&fp=chrome&sni=$(protocol_uri_encode "$sni")&pbk=$public_key&sid=$short_id#$(protocol_uri_encode "$name")"
+}
+
 prepare_protocol() {
-  local password='' uuid='' uuid_hex previous_config='' previous_cert='' previous_key=''
-  local cert_san san_marker identity uri_host query pin
+  local password='' uuid='' previous_config='' previous_cert='' previous_key=''
+  local cert_san san_marker identity query pin
   local -a verify_identity
   case "$protocol" in
+    vless) prepare_reality; return ;;
     hysteria2|tuic|anytls) ;;
     *) die '不支持此部署协议。' ;;
   esac
@@ -456,8 +567,7 @@ prepare_protocol() {
   fi
   [[ -n "$password" ]] || password=$(openssl rand -hex 24) || die '生成节点密码失败。'
   if [[ "$protocol" == tuic && ! "$uuid" =~ ^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$ ]]; then
-    uuid_hex=$(openssl rand -hex 16) || die '生成 TUIC UUID 失败。'
-    uuid="${uuid_hex:0:8}-${uuid_hex:8:4}-4${uuid_hex:13:3}-8${uuid_hex:17:3}-${uuid_hex:20:12}"
+    uuid=$(protocol_uuid) || die '生成 TUIC UUID 失败。'
   fi
 
   tls_mode=trusted
@@ -488,25 +598,19 @@ prepare_protocol() {
   fi
   chmod 600 "$work/cert.pem" "$work/key.pem" || die '设置证书文件权限失败。'
 
-  # Keep credentials out of jq's process arguments and persist only config.json.
+  # Keep credentials out of jq's process arguments.
   (umask 077; printf '%s' "$password" > "$work/.node-password") || die '暂存节点密码失败。'
   if ! (umask 077; jq -n --arg protocol "$protocol" --arg node_id "$node_id" --arg listen "$listen" \
-    --arg port "$port" --arg uuid "$uuid" --rawfile password "$work/.node-password" \
+    --argjson port "$port" --arg uuid "$uuid" --rawfile password "$work/.node-password" \
     --rawfile certificate "$work/cert.pem" --rawfile key "$work/key.pem" '
     def lines: split("\n") | map(rtrimstr("\r")) | map(select(length > 0));
     {
-      log: {level: "info"},
-      inbounds: [{
-        type: $protocol, tag: $node_id, listen: $listen, listen_port: ($port | tonumber),
-        users: [{name: $node_id, password: $password}],
-        tls: {enabled: true, certificate: ($certificate | lines), key: ($key | lines)}
-      } | if $protocol == "tuic" then
-        .users[0].uuid = $uuid | .tls.alpn = ["h3"] | .congestion_control = "cubic"
-      else . end],
-      outbounds: [{type: "direct", tag: "direct"}],
-      dns: {servers: [{type: "local", tag: "system"}]},
-      route: {final: "direct", rules: [{action: "resolve", server: "system"}, {ip_is_private: true, action: "reject"}]}
-    }' > "$work/config.json"); then
+      type: $protocol, tag: $node_id, listen: $listen, listen_port: $port,
+      users: [{name: $node_id, password: $password}],
+      tls: {enabled: true, certificate: ($certificate | lines), key: ($key | lines)}
+    } | if $protocol == "tuic" then
+      .users[0].uuid = $uuid | .tls.alpn = ["h3"] | .congestion_control = "cubic"
+    else . end' > "$work/inbound.json"); then
     rm -f -- "$work/.node-password"
     die '生成 sing-box 配置失败。'
   fi
@@ -523,10 +627,8 @@ prepare_protocol() {
     [[ "$pin" =~ ^[a-f0-9]{64}$ ]] || die '生成 TLS 证书指纹失败。'
     query="$query&insecure=1&pinSHA256=$pin"
   fi
-  uri_host="$host"
-  [[ "$uri_host" != *:* ]] || uri_host="[$uri_host]"
   share_uri=$(protocol_uri_encode "$name") || die '编码节点名称失败。'
-  share_uri="$protocol://$identity@$uri_host:$public_port/?$query#$share_uri"
+  share_uri="$protocol://$identity@$(protocol_link_host):$public_port/?$query#$share_uri"
 }
 
 # Requires Bash, Linux procfs, and globals root, core_bin, active_config,

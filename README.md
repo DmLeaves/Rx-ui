@@ -68,9 +68,15 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install-
   --control https://sub.example.com
 ```
 
-脚本会询问登记令牌、客户端连接地址、监听端口和 TLS SNI。Hysteria2 默认监听 UDP 443，SNI 默认 `tls`，自动生成带证书指纹的分享链接。若 VPS 使用独立公网地址或端口转发，请用 `--host` 和 `--public-port` 指定客户端实际连接的地址和端口，并确保 UDP 能从公网到达本机监听端口。
+脚本会询问登记令牌、节点协议、客户端连接地址、监听端口和 TLS SNI。SNI 可直接回车，也可用 `--sni` 指定。重新部署同一协议时会优先使用上次保存的 SNI。若 VPS 使用独立公网地址或端口转发，请用 `--host` 和 `--public-port` 指定客户端实际连接的地址和端口，并放行相应的公网端口。
 
-无人值守可把令牌预置在 `RXCONTROL_TOKEN`，或传 `--authorization`（支持 `Bearer TOKEN`）。可用 `--protocol` 选择 `hysteria2`、`tuic` 或 `anytls`，后两者需填写 SNI，并通过 `--cert` 和 `--key` 指定受信任的证书链和私钥。TUIC 使用 UDP，AnyTLS 使用 TCP。`--start auto` 优先选择可用的 systemd 或 OpenRC，容器可指定 `--start background`，后台模式随容器和主机停止而结束。用 `--help` 查看端口、名称、登记编号和标签等参数。
+| `--protocol` | 传输 | 首次部署留空 SNI |
+| --- | --- | --- |
+| `hysteria2`（默认） | UDP | 自签证书使用 `tls`，分享链接带证书指纹。传入已有证书时从证书选取名称。 |
+| `vless` | 原生 TCP + Vision | 使用 `www.microsoft.com`，自动生成 REALITY 密钥和 Short ID。自定义 SNI 应为支持 TLS 1.3、节点服务器能通过 TCP 443 访问的域名。 |
+| `anytls`、`tuic` | TCP、UDP | 通过 `--cert` 和 `--key` 提供受信任的证书链和私钥。SNI 优先用匹配证书的客户端地址，否则使用证书中的名称。若只有通配符证书且客户端地址不匹配，请填写证书覆盖的具体域名。 |
+
+无人值守可把令牌预置在 `RXCONTROL_TOKEN`，或传 `--authorization`（支持 `Bearer TOKEN`）。使用 `--protocol` 可跳过协议询问。`--start auto` 优先选择可用的 systemd 或 OpenRC，容器可指定 `--start background`，后台模式随容器和主机停止而结束。用 `--help` 查看端口、名称、登记编号和标签等参数。
 
 重复安装会保留登记编号，并在同一协议下复用凭据。登记令牌只用于当次上报。若服务已启动但上报失败，修正令牌或地址后可用 `--report-only` 重试。节点配置保存在 `/etc/rxui-core`，systemd 或 OpenRC 服务名为 `rxui-core`。内核默认内存软目标为 `32MiB`，可通过 `RXUI_CORE_GOMEMLIMIT` 调整。
 
