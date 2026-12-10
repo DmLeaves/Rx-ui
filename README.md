@@ -68,7 +68,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install-
   --control https://sub.example.com
 ```
 
-脚本会询问登记令牌、节点协议、客户端连接地址、监听端口和 TLS SNI。SNI 可直接回车，也可用 `--sni` 指定。重新部署同一协议时会优先使用上次保存的 SNI。若 VPS 使用独立公网地址或端口转发，请用 `--host` 和 `--public-port` 指定客户端实际连接的地址和端口，并放行相应的公网端口。
+脚本会询问登记令牌、节点协议、客户端连接地址、监听端口和 TLS SNI。首次部署的监听端口默认在 20001–65535 中随机选取一个可用端口，重新部署时默认沿用已保存的端口。SNI 可直接回车，也可用 `--sni` 指定。重新部署同一协议时会优先使用上次保存的 SNI。若 VPS 使用独立公网地址或端口转发，请用 `--host` 和 `--public-port` 指定客户端实际连接的地址和端口，并放行相应的公网端口。
 
 | `--protocol` | 传输 | 首次部署留空 SNI |
 | --- | --- | --- |

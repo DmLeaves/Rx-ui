@@ -15,7 +15,7 @@ Rx-ui 无面板安装
   --protocol TYPE          hysteria2（默认）、vless（原生 TCP + REALITY + Vision）、anytls、tuic
   --start MODE             auto（默认）、systemd、openrc、background
   --host HOST              客户端访问的公网域名或 IP，省略时尝试识别公网 IP
-  --port PORT              本机监听端口，默认 443
+  --port PORT              本机监听端口，首次留空随机选择 20001–65535
   --public-port PORT       转发后的公网端口，默认与监听端口相同
   --sni NAME               可留空。自签 Hysteria2 用 tls，VLESS 用 www.microsoft.com，证书模式按证书选择
   --cert FILE --key FILE    指定已有证书和私钥，TUIC 和 AnyTLS 使用此方式
@@ -98,6 +98,31 @@ read_port() {
   local value=$1
   [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= 1 && 10#$value <= 65535 )) || die "端口须为 1–65535"
   printf '%d\n' "$((10#$value))"
+}
+
+protocol_network() {
+  case "$protocol" in hysteria2|tuic) printf 'udp' ;; *) printf 'tcp' ;; esac
+}
+
+pick_port() {
+  local network table occupied candidate hex attempt
+  local -a tables=()
+  network=$(protocol_network)
+  for table in "/proc/net/$network" "/proc/net/${network}6"; do
+    if [[ -r "$table" ]]; then tables+=("$table"); fi
+  done
+  (( ${#tables[@]} )) || die '无法读取本机端口状态，请使用 --port 指定监听端口'
+  occupied=$(awk 'FNR > 1 {split($2, address, ":"); print toupper(address[2])}' "${tables[@]}") || die '无法读取本机端口状态'
+  occupied=$'\n'"$occupied"$'\n'
+  for ((attempt=0; attempt<100; attempt++)); do
+    candidate=$((20001 + ((RANDOM << 15 | RANDOM) % 45535)))
+    printf -v hex '%04X' "$candidate"
+    if [[ "$occupied" != *$'\n'"$hex"$'\n'* ]]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+  die '未找到可用高端口，请使用 --port 指定监听端口'
 }
 
 host_value() {
@@ -346,7 +371,11 @@ main() {
   host=$(host_value "$host" '客户端地址') || exit 1
   previous_port=$(read_state port)
   previous_public_port=$(read_state publicPort)
-  if [[ -z "$port" ]]; then port=$(prompt '本机监听端口' "${previous_port:-443}"); fi
+  if [[ -z "$port" ]]; then
+    local default_port=$previous_port
+    if [[ -z "$default_port" ]]; then default_port=$(pick_port); fi
+    port=$(prompt '本机监听端口' "$default_port")
+  fi
   port=$(read_port "$port") || exit 1
   if [[ -z "$public_port" && -n "$previous_public_port" && "$previous_public_port" != "$previous_port" ]]; then
     public_port=$previous_public_port
@@ -959,10 +988,7 @@ disable_backend() {
 rxui_core_listens() {
   local pid=$1 network hex target inode fd
   local -a socket_tables=()
-  case "$protocol" in
-    hysteria2|tuic) network=udp ;;
-    *) network=tcp ;;
-  esac
+  network=$(protocol_network)
   printf -v hex '%04X' "$port" || return 1
   for target in "/proc/$pid/net/$network" "/proc/$pid/net/${network}6"; do
     if [[ -r "$target" ]]; then
