@@ -59,6 +59,21 @@ Rx-ui uninstall
 
 通过菜单「修改面板端口」或「重置管理员账号/密码」保存成功后，服务会自动重启一次。网页版修改端口会直接切换面板监听，网页修改密码保存后即生效。
 
+### 无面板部署并登记到 RXControl
+
+在 RXControl 的「节点设置」生成登记令牌后，以 root 在节点服务器运行独立安装脚本。脚本只安装一个 sing-box 进程，默认创建 Hysteria2 入站，确认端口监听后把分享链接登记到 RXControl。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install-core.sh) \
+  --control https://sub.example.com
+```
+
+脚本会询问登记令牌、客户端连接地址、监听端口和 TLS SNI。Hysteria2 默认监听 UDP 443，SNI 默认 `tls`，自动生成带证书指纹的分享链接。若 VPS 使用独立公网地址或端口转发，请用 `--host` 和 `--public-port` 指定客户端实际连接的地址和端口，并确保 UDP 能从公网到达本机监听端口。
+
+无人值守可把令牌预置在 `RXCONTROL_TOKEN`，或传 `--authorization`（支持 `Bearer TOKEN`）。可用 `--protocol` 选择 `hysteria2`、`tuic` 或 `anytls`，后两者需填写 SNI，并通过 `--cert` 和 `--key` 指定受信任的证书链和私钥。TUIC 使用 UDP，AnyTLS 使用 TCP。`--start auto` 优先选择可用的 systemd 或 OpenRC，容器可指定 `--start background`，后台模式随容器和主机停止而结束。用 `--help` 查看端口、名称、登记编号和标签等参数。
+
+重复安装会保留登记编号，并在同一协议下复用凭据。登记令牌只用于当次上报。若服务已启动但上报失败，修正令牌或地址后可用 `--report-only` 重试。节点配置保存在 `/etc/rxui-core`，systemd 或 OpenRC 服务名为 `rxui-core`。内核默认内存软目标为 `32MiB`，可通过 `RXUI_CORE_GOMEMLIMIT` 调整。
+
 ### 方式二：直接运行二进制
 
 ```bash
