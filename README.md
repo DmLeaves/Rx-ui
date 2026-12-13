@@ -25,6 +25,10 @@ Rx-ui 提供 Xray 入站管理和基于 sing-box 的多协议快速部署。
 
 ## 展示图
 
+仪表盘显示 CPU、内存、平均负载、入站总流量和服务状态。刷新间隔可选 10、30、60 秒或手动刷新。切到后台时暂停自动轮询。事件日志按时间倒序显示最近 80 条，支持级别和文字筛选。服务状态读取失败时可重试，旧数据不会被清空。
+
+入站和客户端列表支持搜索、状态筛选、按流量或到期时间排序。手机上点击左上角打开导航，列表自动切换为单项卡片。客户端列表隐藏凭据，可在编辑窗口查看。
+
 ![Rx-ui 展示图 1](docs/screenshots/showcase-1.jpg)
 
 ![Rx-ui 展示图 2](docs/screenshots/showcase-2.jpg)
@@ -100,6 +104,8 @@ http://<服务器IP>:54321
 - 密码：`admin123`
 
 ### 方式三：源码构建
+
+前端源文件在 `web/src`。修改后须重新构建并同步 `internal/web/dist`，Go 可执行文件直接嵌入此目录。已有 Node.js 依赖时，在 `web` 内运行 `npm run build` 后可执行 `python tests/workspace_ui.py` 进行离线界面测试（Python 3.10+、Playwright、Chromium）。测试拦截全部请求并模拟面板响应，覆盖导航、主题、仪表盘故障恢复、操作确认和移动端布局。设定 `UI_CHROMIUM_CHANNEL=chrome` 可选用本机 Chrome，`UI_DIST` 则可指定待测构建目录。
 
 ```bash
 git clone https://github.com/DmLeaves/Rx-ui.git

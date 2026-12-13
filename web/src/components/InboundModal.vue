@@ -4,11 +4,13 @@ import { NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NButt
 import { HelpCircleOutline } from '@vicons/ionicons5'
 import type { CreateInboundParams } from '@/api/inbound'
 import { certificateApi, type Certificate } from '@/api/certificate'
+import { expiryMillis, generateRandomString as generatePassword } from '@/utils/format'
 import { v4 as uuidv4 } from 'uuid'
 
 const props = defineProps<{
   show: boolean
   editData?: any
+  submitting?: boolean
 }>()
 
 const message = useMessage()
@@ -38,12 +40,12 @@ const formData = ref<CreateInboundParams>({
 // 流量限制（GB）
 const totalGB = computed({
   get: () => formData.value.total ? formData.value.total / (1024 * 1024 * 1024) : 0,
-  set: (v: number) => { formData.value.total = v * 1024 * 1024 * 1024 }
+  set: (v: number) => { formData.value.total = Math.round(v * 1024 * 1024 * 1024) }
 })
 
 // 到期时间
 const expiryDate = computed({
-  get: () => formData.value.expiryTime ? formData.value.expiryTime : null,
+  get: () => formData.value.expiryTime ? expiryMillis(formData.value.expiryTime) : null,
   set: (v: number | null) => { formData.value.expiryTime = v || 0 }
 })
 
@@ -165,15 +167,6 @@ const hasTlsCertPair = computed(() =>
 
 function generateUUID() {
   protocolSettings.value.uuid = uuidv4()
-}
-
-function generatePassword() {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-  let result = ''
-  for (let i = 0; i < 16; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length))
-  }
-  return result
 }
 
 function generateSsPassword() {
@@ -541,13 +534,15 @@ watch(() => props.show, async (show) => {
     preset="card"
     style="width: 750px; max-height: 90vh;"
     :mask-closable="false"
+    :closable="!submitting"
+    :close-on-esc="!submitting"
     @update:show="handleClose"
   >
     <div style="max-height: 70vh; overflow-y: auto; padding-right: 10px;">
       <!-- 基础设置 -->
       <n-card size="small" style="margin-bottom: 16px;">
         <n-form :label-width="80" label-placement="left">
-          <n-grid :cols="2" :x-gap="24">
+          <n-grid cols="1 600:2" :x-gap="24">
             <n-grid-item>
               <n-form-item label="备注">
                 <n-input v-model:value="formData.remark" placeholder="" />
@@ -596,7 +591,7 @@ watch(() => props.show, async (show) => {
                 <n-input-number v-model:value="totalGB" :min="0" :precision="2" style="width: 100%;" />
               </n-form-item>
             </n-grid-item>
-            <n-grid-item :span="2">
+            <n-grid-item span="1 600:2">
               <n-form-item>
                 <template #label>
                   到期时间
@@ -619,7 +614,7 @@ watch(() => props.show, async (show) => {
         <n-form :label-width="80" label-placement="left">
           <n-form-item label="UUID">
             <n-space>
-              <n-input v-model:value="protocolSettings.uuid" style="width: 340px;" />
+              <n-input v-model:value="protocolSettings.uuid" style="width: min(340px, 100%);" />
               <n-button @click="generateUUID">生成</n-button>
             </n-space>
           </n-form-item>
@@ -634,7 +629,7 @@ watch(() => props.show, async (show) => {
         <n-form :label-width="80" label-placement="left">
           <n-form-item label="UUID">
             <n-space>
-              <n-input v-model:value="protocolSettings.uuid" style="width: 340px;" />
+              <n-input v-model:value="protocolSettings.uuid" style="width: min(340px, 100%);" />
               <n-button @click="generateUUID">生成</n-button>
             </n-space>
           </n-form-item>
@@ -649,7 +644,7 @@ watch(() => props.show, async (show) => {
         <n-form :label-width="80" label-placement="left">
           <n-form-item label="密码">
             <n-space>
-              <n-input v-model:value="protocolSettings.trojanPassword" style="width: 340px;" />
+              <n-input v-model:value="protocolSettings.trojanPassword" style="width: min(340px, 100%);" />
               <n-button @click="generateTrojanPassword">生成</n-button>
             </n-space>
           </n-form-item>
@@ -664,7 +659,7 @@ watch(() => props.show, async (show) => {
           </n-form-item>
           <n-form-item label="密码">
             <n-space>
-              <n-input v-model:value="protocolSettings.password" style="width: 340px;" />
+              <n-input v-model:value="protocolSettings.password" style="width: min(340px, 100%);" />
               <n-button @click="generateSsPassword">生成</n-button>
             </n-space>
           </n-form-item>
@@ -706,7 +701,7 @@ watch(() => props.show, async (show) => {
       <!-- 传输设置 -->
       <n-card v-if="canEnableStream" title="传输设置" size="small" style="margin-bottom: 16px;">
         <n-form :label-width="80" label-placement="left">
-          <n-grid :cols="2" :x-gap="24">
+          <n-grid cols="1 600:2" :x-gap="24">
             <n-grid-item>
               <n-form-item label="传输协议">
                 <n-select v-model:value="streamSettings.network" :options="networkOptions" style="width: 100%;" />
@@ -822,8 +817,8 @@ watch(() => props.show, async (show) => {
 
     <template #footer>
       <n-space justify="end">
-        <n-button @click="handleClose">取消</n-button>
-        <n-button type="primary" @click="handleSubmit">{{ isEdit ? '保存' : '添加' }}</n-button>
+        <n-button :disabled="submitting" @click="handleClose">取消</n-button>
+        <n-button type="primary" :loading="submitting" @click="handleSubmit">{{ isEdit ? '保存' : '添加' }}</n-button>
       </n-space>
     </template>
   </n-modal>

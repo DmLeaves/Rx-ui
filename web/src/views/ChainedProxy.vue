@@ -331,6 +331,7 @@ onMounted(() => {
       </template>
 
       <n-data-table
+        :scroll-x="810"
         :columns="proxyColumns"
         :data="proxies"
         :loading="proxyLoading"
@@ -347,7 +348,7 @@ onMounted(() => {
             v-model:value="selectedInboundId"
             :options="inboundOptions"
             placeholder="选择入站规则"
-            style="width: 280px;"
+            style="width: min(280px, 100%);"
           />
           <n-button @click="fetchClients">
             <template #icon><n-icon :component="RefreshOutline" /></template>
@@ -357,6 +358,7 @@ onMounted(() => {
       </template>
 
       <n-data-table
+        :scroll-x="790"
         :columns="mappingColumns"
         :data="clients"
         :loading="clientLoading"

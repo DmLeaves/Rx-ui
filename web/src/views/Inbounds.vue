@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, h } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
-  NDataTable, NButton, NSpace, NIcon, NPopconfirm, NTag, NTooltip,
+  NButton, NSpace, NIcon, NPopconfirm,
   NAlert, NModal, NInput, NUpload, useMessage
 } from 'naive-ui'
-import type { DataTableColumns, UploadFileInfo } from 'naive-ui'
+import type { UploadFileInfo } from 'naive-ui'
 import {
   AddOutline, RefreshOutline, TrashOutline, CreateOutline,
   QrCodeOutline, LinkOutline, RefreshCircleOutline,
@@ -15,12 +15,17 @@ import { inboundApi, type Inbound, type CreateInboundParams } from '@/api/inboun
 import { systemApi } from '@/api/system'
 import InboundModal from '@/components/InboundModal.vue'
 import QRCodeModal from '@/components/QRCodeModal.vue'
-import { formatBytes, formatExpiry } from '@/utils/format'
+import RuleList from '@/components/RuleList.vue'
 import { generateInboundLink, generateSubscription } from '@/utils/link'
 import { copyTextSmart } from '@/utils/clipboard'
 
 const message = useMessage()
 const loading = ref(false)
+const submitting = ref(false)
+const loadError = ref('')
+const trafficUnavailable = ref(false)
+let trafficBusy = false
+let revision = 0
 const inbounds = ref<Inbound[]>([])
 const xrayDisabled = ref(false)
 
@@ -37,20 +42,6 @@ const showSubscriptionModal = ref(false)
 const subscriptionLink = ref('')
 
 let trafficTimer: number | null = null
-
-function getStatusType(row: Inbound): 'success' | 'error' | 'warning' {
-  if (!row.enable) return 'error'
-  if (row.expiryTime && row.expiryTime < Date.now()) return 'warning'
-  if (row.total > 0 && (row.up + row.down) >= row.total) return 'warning'
-  return 'success'
-}
-
-function getStatusText(row: Inbound): string {
-  if (!row.enable) return '禁用'
-  if (row.expiryTime && row.expiryTime < Date.now()) return '已过期'
-  if (row.total > 0 && (row.up + row.down) >= row.total) return '流量耗尽'
-  return '启用'
-}
 
 function showQR(row: Inbound) {
   const link = generateInboundLink(row)
@@ -175,104 +166,43 @@ async function handleImport(options: { file: UploadFileInfo }) {
   }
 }
 
-const columns: DataTableColumns<Inbound> = [
-  { title: 'ID', key: 'id', width: 60 },
-  { 
-    title: '备注', 
-    key: 'remark', 
-    ellipsis: { tooltip: true },
-    render: (row) => row.remark || '-'
-  },
-  { 
-    title: '状态', 
-    key: 'enable',
-    width: 90,
-    render: (row) => h(NTag, { type: getStatusType(row), size: 'small' }, { default: () => getStatusText(row) })
-  },
-  { title: '端口', key: 'port', width: 80 },
-  { 
-    title: '协议', 
-    key: 'protocol', 
-    width: 100,
-    render: (row) => h(NTag, { type: 'info', size: 'small' }, { default: () => row.protocol })
-  },
-  { 
-    title: '流量', 
-    key: 'traffic',
-    width: 180,
-    render: (row) => {
-      const used = row.up + row.down
-      const total = row.total
-      if (total > 0) {
-        const percent = Math.min(100, (used / total) * 100).toFixed(1)
-        return `${formatBytes(used)} / ${formatBytes(total)} (${percent}%)`
-      }
-      return `↑${formatBytes(row.up)} ↓${formatBytes(row.down)}`
-    }
-  },
-  {
-    title: '到期',
-    key: 'expiryTime',
-    width: 100,
-    render: (row) => formatExpiry(row.expiryTime)
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 200,
-    render: (row) => h(NSpace, { size: 'small' }, {
-      default: () => [
-        h(NTooltip, null, {
-          trigger: () => h(NButton, { size: 'small', quaternary: true, onClick: () => showQR(row) }, { icon: () => h(NIcon, null, { default: () => h(QrCodeOutline) }) }),
-          default: () => '二维码'
-        }),
-        h(NTooltip, null, {
-          trigger: () => h(NButton, { size: 'small', quaternary: true, onClick: () => copyLink(row) }, { icon: () => h(NIcon, null, { default: () => h(LinkOutline) }) }),
-          default: () => '复制链接'
-        }),
-        h(NTooltip, null, {
-          trigger: () => h(NButton, { size: 'small', quaternary: true, onClick: () => handleEdit(row) }, { icon: () => h(NIcon, null, { default: () => h(CreateOutline) }) }),
-          default: () => '编辑'
-        }),
-        h(NPopconfirm, { onPositiveClick: () => handleResetTraffic(row.id) }, {
-          trigger: () => h(NButton, { size: 'small', quaternary: true }, { icon: () => h(NIcon, null, { default: () => h(RefreshCircleOutline) }) }),
-          default: () => '确定重置流量?'
-        }),
-        h(NPopconfirm, { onPositiveClick: () => handleDelete(row.id) }, {
-          trigger: () => h(NButton, { size: 'small', quaternary: true, type: 'error' }, { icon: () => h(NIcon, null, { default: () => h(TrashOutline) }) }),
-          default: () => '确定删除该入站规则?'
-        })
-      ]
-    })
-  }
-]
-
 async function fetchInbounds() {
+  const version = ++revision
   loading.value = true
+  loadError.value = ''
   try {
     const res = await inboundApi.list()
+    if (version !== revision) return
     inbounds.value = res.data.data || []
-    await syncTraffic()
+    trafficUnavailable.value = false
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : '获取列表失败'
-    message.error(msg)
+    if (version === revision) loadError.value = error instanceof Error ? error.message : '获取列表失败'
   } finally {
-    loading.value = false
+    if (version === revision) {
+      loading.value = false
+      syncTraffic()
+    }
   }
 }
 
 async function syncTraffic() {
+  if (document.hidden || xrayDisabled.value || loading.value || loadError.value || trafficBusy || !inbounds.value.length) return
+  const version = revision
+  trafficBusy = true
   try {
     const res = await systemApi.getTraffic()
-    const stats = res.data.data || []
-    const byTag = new Map(stats.map(item => [item.tag, item]))
+    if (version !== revision) return
+    trafficUnavailable.value = false
+    const byTag = new Map((res.data.data || []).map(item => [item.tag, item]))
     inbounds.value = inbounds.value.map(i => {
       const s = byTag.get(i.tag)
       if (!s) return i
       return { ...i, up: s.uplink, down: s.downlink }
     })
   } catch {
-    // Xray 未运行时静默
+    if (version === revision) trafficUnavailable.value = true
+  } finally {
+    trafficBusy = false
   }
 }
 
@@ -287,6 +217,7 @@ function handleEdit(row: Inbound) {
 }
 
 async function handleSubmit(data: CreateInboundParams) {
+  if (submitting.value) return
   // 前置端口冲突校验
   const conflict = inbounds.value.find(i => i.port === data.port && (!editingInbound.value || i.id !== editingInbound.value.id))
   if (conflict) {
@@ -294,6 +225,7 @@ async function handleSubmit(data: CreateInboundParams) {
     return
   }
 
+  submitting.value = true
   try {
     if (editingInbound.value) {
       await inboundApi.update(editingInbound.value.id, data)
@@ -307,6 +239,8 @@ async function handleSubmit(data: CreateInboundParams) {
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : '操作失败'
     message.error(msg)
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -335,10 +269,13 @@ async function handleResetTraffic(id: number) {
 onMounted(() => {
   systemApi.getXrayStatus().then(({ data }) => { xrayDisabled.value = data.data.disabled }).catch(() => {})
   fetchInbounds()
+  document.addEventListener('visibilitychange', syncTraffic)
   trafficTimer = window.setInterval(syncTraffic, 5000)
 })
 
 onUnmounted(() => {
+  revision++
+  document.removeEventListener('visibilitychange', syncTraffic)
   if (trafficTimer) clearInterval(trafficTimer)
 })
 </script>
@@ -369,7 +306,7 @@ onUnmounted(() => {
             导入
           </n-button>
         </n-upload>
-        <n-button @click="fetchInbounds">
+        <n-button :loading="loading" @click="fetchInbounds">
           <template #icon><n-icon :component="RefreshOutline" /></template>
           刷新
         </n-button>
@@ -380,15 +317,45 @@ onUnmounted(() => {
       </n-space>
     </n-space>
 
-    <n-data-table
-      :columns="columns"
-      :data="inbounds"
-      :loading="loading"
-      :bordered="false"
-      :row-key="(row: Inbound) => row.id"
-    />
+    <n-alert v-if="loadError" type="error" style="margin-bottom: 12px">
+      {{ loadError }} {{ inbounds.length ? '当前显示上次加载的规则。' : '' }}
+      <n-button text type="primary" @click="fetchInbounds">重试</n-button>
+    </n-alert>
+    <n-alert v-else-if="trafficUnavailable && !xrayDisabled" type="warning" style="margin-bottom: 12px">
+      实时流量暂不可用，当前显示最近一次的记录。
+    </n-alert>
+    <RuleList v-if="!loadError || inbounds.length" :rows="inbounds" :loading="loading">
+      <template #actions="{ row }">
+        <n-button size="small" quaternary title="二维码" aria-label="二维码" @click="showQR(row)">
+          <template #icon><n-icon :component="QrCodeOutline" /></template>
+        </n-button>
+        <n-button size="small" quaternary title="复制链接" aria-label="复制链接" @click="copyLink(row)">
+          <template #icon><n-icon :component="LinkOutline" /></template>
+        </n-button>
+        <n-button size="small" quaternary title="编辑" aria-label="编辑入站" @click="handleEdit(row)">
+          <template #icon><n-icon :component="CreateOutline" /></template>
+        </n-button>
+        <n-popconfirm positive-text="重置" negative-text="取消" @positive-click="handleResetTraffic(row.id)">
+          <template #trigger>
+            <n-button size="small" quaternary title="重置流量" aria-label="重置流量">
+              <template #icon><n-icon :component="RefreshCircleOutline" /></template>
+            </n-button>
+          </template>
+          确定重置「{{ row.remark || row.port }}」的流量记录？
+        </n-popconfirm>
+        <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="handleDelete(row.id)">
+          <template #trigger>
+            <n-button size="small" quaternary type="error" title="删除" aria-label="删除入站">
+              <template #icon><n-icon :component="TrashOutline" /></template>
+            </n-button>
+          </template>
+          删除「{{ row.remark || row.port }}」也会删除关联的客户端。确定删除？
+        </n-popconfirm>
+      </template>
+    </RuleList>
 
     <InboundModal
+      :submitting="submitting"
       v-model:show="showInboundModal"
       :edit-data="editingInbound"
       @submit="handleSubmit"

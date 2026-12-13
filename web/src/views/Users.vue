@@ -179,6 +179,7 @@ onMounted(() => {
     </n-space>
 
     <n-data-table
+      :scroll-x="640"
       :columns="columns"
       :data="users"
       :loading="loading"

@@ -3,7 +3,7 @@ import { ref } from 'vue'
 
 export const useSettingsStore = defineStore('settings', () => {
   const darkMode = ref(localStorage.getItem('darkMode') === 'true')
-  const collapsed = ref(false)
+  const collapsed = ref(localStorage.getItem('sidebarCollapsed') === 'true')
 
   function toggleDarkMode() {
     darkMode.value = !darkMode.value
@@ -12,6 +12,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function toggleCollapsed() {
     collapsed.value = !collapsed.value
+    localStorage.setItem('sidebarCollapsed', String(collapsed.value))
   }
 
   return {

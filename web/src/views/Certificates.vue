@@ -275,6 +275,7 @@ onMounted(() => {
     </n-alert>
 
     <n-data-table
+      :scroll-x="860"
       :columns="columns"
       :data="displayCertificates"
       :loading="loading"

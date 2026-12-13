@@ -247,7 +247,7 @@ onMounted(async () => {
 <style scoped>
 .deploy-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   column-gap: 16px;
 }
 
@@ -258,6 +258,7 @@ onMounted(async () => {
 .node-table {
   overflow-x: auto;
 }
+.node-table .n-table { min-width: 720px; }
 
 .tls-help {
   margin-bottom: 12px;

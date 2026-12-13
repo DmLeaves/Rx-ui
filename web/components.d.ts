@@ -15,5 +15,7 @@ declare module 'vue' {
     QRCodeModal: typeof import('./src/components/QRCodeModal.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    RuleList: typeof import('./src/components/RuleList.vue')['default']
+    SideNavigation: typeof import('./src/components/SideNavigation.vue')['default']
   }
 }

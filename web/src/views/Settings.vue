@@ -7,6 +7,8 @@ import { copyTextSmart } from '@/utils/clipboard'
 
 const message = useMessage()
 const loading = ref(false)
+const loadError = ref('')
+const ready = ref(false)
 const saving = ref(false)
 const portChange = ref<{ port: string; url?: string }>()
 const settings = ref<Settings>({
@@ -42,18 +44,23 @@ const timezoneOptions = [
 ]
 
 async function fetchSettings() {
+  if (loading.value) return
   loading.value = true
+  loadError.value = ''
   try {
     const res = await settingsApi.getAll()
+    if (!res.data.data) throw new Error('面板未返回配置信息')
     settings.value = res.data.data
+    ready.value = true
   } catch (error: any) {
-    message.error(error.message || '获取设置失败')
+    loadError.value = error.message || '获取设置失败'
   } finally {
     loading.value = false
   }
 }
 
 async function saveSettings() {
+  if (saving.value || !ready.value) return
   saving.value = true
   try {
     const { data } = await settingsApi.update(settings.value)
@@ -169,6 +176,12 @@ onMounted(() => {
 <template>
   <div>
     <h2 style="margin: 0 0 16px 0;">系统设置</h2>
+    <n-alert v-if="loadError" type="error">
+      {{ loadError }}
+      <n-button text type="primary" @click="fetchSettings">重试</n-button>
+    </n-alert>
+    <p v-if="loading" role="status">正在读取设置…</p>
+    <template v-if="ready">
     <n-alert v-if="portChange" type="success" style="margin-bottom: 16px;">
       面板已在端口 {{ portChange.port }} 监听。<a v-if="portChange.url" :href="portChange.url">打开新地址</a>
     </n-alert>
@@ -230,9 +243,9 @@ onMounted(() => {
       </n-form>
     </n-card>
 
-    <n-card title="AI 接入信息（给人复制给 AI）" style="margin-top: 16px;">
+    <n-card title="AI 客户端" style="margin-top: 16px;">
       <n-alert type="info" style="margin-bottom: 12px;">
-        一键生成后会返回 clientId + 私钥（仅显示一次），AI 通过 discovery/manifest/errors 自探索能力，避免版本漂移。
+        私钥仅在生成时显示一次。请妥善保存，仅向受信任的客户端提供。
       </n-alert>
       <n-space vertical>
         <n-form label-placement="left" label-width="100">
@@ -256,7 +269,7 @@ onMounted(() => {
           </n-space>
         </n-alert>
 
-        <n-data-table :columns="columns" :data="clients" :pagination="false" />
+        <n-data-table :columns="columns" :data="clients" :pagination="false" :scroll-x="680" />
       </n-space>
     </n-card>
 
@@ -265,5 +278,6 @@ onMounted(() => {
         保存设置
       </n-button>
     </n-space>
+    </template>
   </div>
 </template>

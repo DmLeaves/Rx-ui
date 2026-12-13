@@ -50,6 +50,9 @@ request.interceptors.response.use(
       localStorage.removeItem('token')
       router.push({ name: 'Login' })
     }
+    if (error.response?.data?.message) error.message = error.response.data.message
+    else if (error.code === 'ECONNABORTED') error.message = '请求超时，请刷新后检查结果。'
+    else if (error.code === 'ERR_NETWORK') error.message = '无法连接面板，请检查网络。'
     return Promise.reject(error)
   }
 )

@@ -1,126 +1,95 @@
 <script setup lang="ts">
-import { h, computed } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
-import { NLayout, NLayoutSider, NLayoutHeader, NLayoutContent, NMenu, NButton, NIcon, NSpace, NSwitch } from 'naive-ui'
-import type { MenuOption } from 'naive-ui'
-import { HomeOutline, ServerOutline, PeopleOutline, ShieldCheckmarkOutline, SettingsOutline, LogOutOutline, SunnyOutline, MoonOutline, PersonCircleOutline, GitNetworkOutline, RocketOutline } from '@vicons/ionicons5'
+import { ref, onBeforeUnmount, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { NDrawer, NButton, NIcon, NPopconfirm } from 'naive-ui'
+import { MenuOutline, LogOutOutline, SunnyOutline, MoonOutline, DesktopOutline } from '@vicons/ionicons5'
+import SideNavigation from '@/components/SideNavigation.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
 
 const route = useRoute()
 const authStore = useAuthStore()
-const settingsStore = useSettingsStore()
+const settings = useSettingsStore()
+const host = location.host
+const drawerOpen = ref(false)
+const mobileQuery = window.matchMedia('(max-width: 860px)')
+const mobile = ref(mobileQuery.matches)
 
-const activeKey = computed(() => route.name as string)
+function resize() {
+  mobile.value = mobileQuery.matches
+  drawerOpen.value = false
+}
 
-const menuOptions: MenuOption[] = [
-  {
-    label: () => h(RouterLink, { to: '/' }, { default: () => '仪表盘' }),
-    key: 'Dashboard',
-    icon: () => h(NIcon, null, { default: () => h(HomeOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/inbounds' }, { default: () => '入站规则' }),
-    key: 'Inbounds',
-    icon: () => h(NIcon, null, { default: () => h(ServerOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/quick-deploy' }, { default: () => '快速部署' }),
-    key: 'SingBoxNodes',
-    icon: () => h(NIcon, null, { default: () => h(RocketOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/clients' }, { default: () => '客户端' }),
-    key: 'Clients',
-    icon: () => h(NIcon, null, { default: () => h(PeopleOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/chained-proxy' }, { default: () => '链式代理' }),
-    key: 'ChainedProxy',
-    icon: () => h(NIcon, null, { default: () => h(GitNetworkOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/certificates' }, { default: () => '证书管理' }),
-    key: 'Certificates',
-    icon: () => h(NIcon, null, { default: () => h(ShieldCheckmarkOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/users' }, { default: () => '用户管理' }),
-    key: 'Users',
-    icon: () => h(NIcon, null, { default: () => h(PersonCircleOutline) })
-  },
-  {
-    label: () => h(RouterLink, { to: '/settings' }, { default: () => '系统设置' }),
-    key: 'Settings',
-    icon: () => h(NIcon, null, { default: () => h(SettingsOutline) })
-  }
-]
+mobileQuery.addEventListener('change', resize)
+onBeforeUnmount(() => mobileQuery.removeEventListener('change', resize))
+watch(() => route.path, () => {
+  drawerOpen.value = false
+  window.scrollTo(0, 0)
+})
 </script>
 
 <template>
-  <n-layout has-sider style="height: 100vh;">
-    <n-layout-sider
-      bordered
-      collapse-mode="width"
-      :collapsed-width="64"
-      :width="220"
-      :collapsed="settingsStore.collapsed"
-      show-trigger
-      @collapse="settingsStore.toggleCollapsed"
-      @expand="settingsStore.toggleCollapsed"
-    >
-      <div class="logo">
-        <h2 v-if="!settingsStore.collapsed">Rx-ui</h2>
-        <h2 v-else>R</h2>
-      </div>
-      <n-menu
-        :value="activeKey"
-        :options="menuOptions"
-        :collapsed="settingsStore.collapsed"
-        :collapsed-width="64"
-        :collapsed-icon-size="22"
-      />
-    </n-layout-sider>
-    
-    <n-layout>
-      <n-layout-header bordered style="padding: 12px 24px;">
-        <n-space justify="end" align="center">
-          <n-switch
-            :value="settingsStore.darkMode"
-            @update:value="settingsStore.toggleDarkMode"
-          >
-            <template #checked-icon>
-              <n-icon :component="MoonOutline" />
-            </template>
-            <template #unchecked-icon>
-              <n-icon :component="SunnyOutline" />
-            </template>
-          </n-switch>
-          <n-button quaternary circle @click="authStore.logout">
-            <template #icon>
-              <n-icon :component="LogOutOutline" />
-            </template>
-          </n-button>
-        </n-space>
-      </n-layout-header>
-      
-      <n-layout-content content-style="padding: 24px;">
+  <div :class="['panel-shell', { compact: settings.collapsed }]">
+    <aside v-if="!mobile">
+      <side-navigation :compact="settings.collapsed" />
+    </aside>
+    <n-drawer v-else v-model:show="drawerOpen" placement="left" :width="242">
+      <side-navigation @navigate="drawerOpen = false" />
+    </n-drawer>
+    <div class="panel-main">
+      <header>
+        <n-button quaternary circle :aria-expanded="mobile ? drawerOpen : !settings.collapsed"
+          aria-label="切换导航" title="切换导航" @click="mobile ? drawerOpen = true : settings.toggleCollapsed()">
+          <template #icon><n-icon :component="MenuOutline" /></template>
+        </n-button>
+        <div class="host" :title="host">
+          <n-icon :component="DesktopOutline" :size="16" />
+          <span>{{ host }}</span>
+        </div>
+        <n-button quaternary circle aria-label="切换深浅主题" :aria-pressed="settings.darkMode"
+          :title="settings.darkMode ? '切换至浅色' : '切换至深色'" @click="settings.toggleDarkMode">
+          <template #icon><n-icon :component="settings.darkMode ? SunnyOutline : MoonOutline" /></template>
+        </n-button>
+        <n-popconfirm positive-text="退出" negative-text="取消" @positive-click="authStore.logout">
+          <template #trigger>
+            <n-button quaternary aria-label="退出登录" title="退出登录">
+              <template #icon><n-icon :component="LogOutOutline" /></template>
+              <span v-if="!mobile">退出</span>
+            </n-button>
+          </template>
+          确定退出登录？
+        </n-popconfirm>
+      </header>
+      <main class="workspace-view">
         <router-view />
-      </n-layout-content>
-    </n-layout>
-  </n-layout>
+      </main>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.logo {
+.panel-shell { display: flex; align-items: flex-start; min-height: 100dvh; }
+aside { flex: none; width: 218px; height: 100dvh; position: sticky; top: 0; }
+.compact aside { width: 74px; }
+.panel-main { flex: 1; min-width: 0; }
+header {
   display: flex;
   align-items: center;
-  justify-content: center;
-  height: 60px;
-  font-weight: bold;
+  border-bottom: 1px solid var(--line);
+  padding: 0 24px;
+  gap: 8px;
+  height: 62px;
+  background: var(--surface);
 }
-.logo h2 {
-  margin: 0;
-  color: var(--n-text-color);
+.host { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-right: auto; min-width: 0; }
+.host span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.workspace-view { max-width: 1550px; margin-inline: auto; padding: 24px 30px 50px; }
+@media (max-width: 1050px) {
+  aside { width: 182px; }
+  .workspace-view { padding-inline: 18px; }
+}
+@media (max-width: 680px) {
+  header { height: 54px; padding-inline: 10px; gap: 4px; }
+  .workspace-view { padding: 16px 12px 34px; }
 }
 </style>

@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { ref, onMounted, h, watch } from 'vue'
-import { NDataTable, NButton, NSpace, NIcon, NPopconfirm, NTag, NSelect, NModal, NForm, NFormItem, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui'
-import type { DataTableColumns, SelectOption } from 'naive-ui'
+import { ref, onMounted, watch } from 'vue'
+import { NAlert, NButton, NSpace, NIcon, NPopconfirm, NDatePicker, NSelect, NModal, NForm, NFormItem, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui'
+import type { SelectOption } from 'naive-ui'
 import { AddOutline, RefreshOutline, TrashOutline, CreateOutline, QrCodeOutline } from '@vicons/ionicons5'
 import { inboundApi, type Inbound, type Client, type CreateClientParams } from '@/api/inbound'
+import RuleList from '@/components/RuleList.vue'
+import { generateClientLink } from '@/utils/link'
+import { generateRandomString, expiryMillis } from '@/utils/format'
 import QRCodeModal from '@/components/QRCodeModal.vue'
 import { v4 as uuidv4 } from 'uuid'
 
 const message = useMessage()
 const loading = ref(false)
+const loadingInbounds = ref(false)
+const loadError = ref('')
+let queryVersion = 0
 const submitting = ref(false)
 
 // 入站规则列表
@@ -36,76 +42,10 @@ const showQRModal = ref(false)
 const qrTitle = ref('')
 const qrLink = ref('')
 
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
-}
-
-function formatExpiry(timestamp: number): string {
-  if (!timestamp) return '永久'
-  const date = new Date(timestamp)
-  const now = new Date()
-  if (date < now) return '已过期'
-  return date.toLocaleDateString('zh-CN')
-}
-
-const columns: DataTableColumns<Client> = [
-  { title: 'ID', key: 'id', width: 60 },
-  { title: '备注', key: 'remark', ellipsis: { tooltip: true } },
-  { 
-    title: '状态', 
-    key: 'enable',
-    width: 80,
-    render: (row) => h(NTag, { type: row.enable ? 'success' : 'error', size: 'small' }, { default: () => row.enable ? '启用' : '禁用' })
-  },
-  {
-    title: 'UUID/密码',
-    key: 'uuid',
-    width: 150,
-    ellipsis: { tooltip: true },
-    render: (row) => row.uuid || row.password || '-'
-  },
-  { 
-    title: '流量', 
-    key: 'traffic',
-    width: 180,
-    render: (row) => {
-      const used = row.up + row.down
-      const total = row.total
-      if (total > 0) {
-        const percent = Math.min(100, (used / total) * 100).toFixed(1)
-        return `${formatBytes(used)} / ${formatBytes(total)} (${percent}%)`
-      }
-      return `↑${formatBytes(row.up)} ↓${formatBytes(row.down)}`
-    }
-  },
-  {
-    title: '到期',
-    key: 'expiryTime',
-    width: 100,
-    render: (row) => formatExpiry(row.expiryTime)
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 150,
-    render: (row) => h(NSpace, { size: 'small' }, {
-      default: () => [
-        h(NButton, { size: 'small', quaternary: true, onClick: () => handleShowQR(row) }, { icon: () => h(NIcon, null, { default: () => h(QrCodeOutline) }) }),
-        h(NButton, { size: 'small', quaternary: true, onClick: () => handleEdit(row) }, { icon: () => h(NIcon, null, { default: () => h(CreateOutline) }) }),
-        h(NPopconfirm, { onPositiveClick: () => handleDelete(row.id) }, {
-          trigger: () => h(NButton, { size: 'small', quaternary: true, type: 'error' }, { icon: () => h(NIcon, null, { default: () => h(TrashOutline) }) }),
-          default: () => '确定删除该客户端?'
-        })
-      ]
-    })
-  }
-]
-
 async function fetchInbounds() {
+  if (loadingInbounds.value) return
+  loadingInbounds.value = true
+  loadError.value = ''
   try {
     const res = await inboundApi.list()
     inbounds.value = res.data.data || []
@@ -113,27 +53,28 @@ async function fetchInbounds() {
       label: `${i.remark || i.tag || '入站'} (${i.protocol}:${i.port})`,
       value: i.id
     }))
-    if (inbounds.value.length > 0 && !selectedInboundId.value) {
-      selectedInboundId.value = inbounds.value[0].id
-    }
-  } catch (error: any) {
-    message.error(error.message || '获取入站列表失败')
+    if (!getCurrentInbound()) selectedInboundId.value = inbounds.value[0]?.id ?? null
+    else await fetchClients()
+  } catch (error: unknown) {
+    loadError.value = error instanceof Error ? error.message : '获取入站列表失败'
+  } finally {
+    loadingInbounds.value = false
   }
 }
 
 async function fetchClients() {
-  if (!selectedInboundId.value) {
-    clients.value = []
-    return
-  }
-  loading.value = true
+  const version = ++queryVersion
+  const id = selectedInboundId.value
+  loadError.value = ''
+  loading.value = !!id
+  if (!id) return
   try {
-    const res = await inboundApi.listClients(selectedInboundId.value)
-    clients.value = res.data.data || []
-  } catch (error: any) {
-    message.error(error.message || '获取客户端列表失败')
+    const res = await inboundApi.listClients(id)
+    if (version === queryVersion) clients.value = res.data.data || []
+  } catch (error: unknown) {
+    if (version === queryVersion) loadError.value = error instanceof Error ? error.message : '获取客户端列表失败'
   } finally {
-    loading.value = false
+    if (version === queryVersion) loading.value = false
   }
 }
 
@@ -173,6 +114,15 @@ function handleEdit(row: Client) {
 async function handleSubmit() {
   if (!selectedInboundId.value) return
   if (submitting.value) return
+  const protocol = getCurrentInbound()?.protocol || ''
+  if (['vmess', 'vless'].includes(protocol) && !clientForm.value.uuid?.trim()) {
+    message.warning('请输入或生成 UUID')
+    return
+  }
+  if (['trojan', 'shadowsocks'].includes(protocol) && !clientForm.value.password?.trim()) {
+    message.warning('请输入或生成密码')
+    return
+  }
 
   submitting.value = true
   try {
@@ -203,12 +153,10 @@ async function handleDelete(clientId: number) {
   }
 }
 
-async function handleShowQR(row: Client) {
+function handleShowQR(row: Client) {
   const inbound = getCurrentInbound()
   if (!inbound) return
 
-  // 使用 link.ts 生成链接
-  const { generateClientLink } = await import('@/utils/link')
   const link = generateClientLink(row, inbound)
   
   if (!link) {
@@ -226,15 +174,11 @@ function generateUUID() {
 }
 
 function generatePassword() {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-  let result = ''
-  for (let i = 0; i < 16; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length))
-  }
-  clientForm.value.password = result
+  clientForm.value.password = generateRandomString()
 }
 
 watch(selectedInboundId, () => {
+  clients.value = []
   fetchClients()
 })
 
@@ -252,9 +196,12 @@ onMounted(() => {
           v-model:value="selectedInboundId"
           :options="inboundOptions"
           placeholder="选择入站规则"
-          style="width: 280px;"
+          style="width: min(280px, calc(100vw - 30px));"
+          filterable
+          aria-label="选择入站规则"
+          :disabled="loadingInbounds || submitting"
         />
-        <n-button @click="fetchClients">
+        <n-button :loading="loadingInbounds || loading" @click="fetchInbounds">
           <template #icon><n-icon :component="RefreshOutline" /></template>
           刷新
         </n-button>
@@ -265,13 +212,31 @@ onMounted(() => {
       </n-space>
     </n-space>
 
-    <n-data-table
-      :columns="columns"
-      :data="clients"
-      :loading="loading"
-      :bordered="false"
-      :row-key="(row: Client) => row.id"
-    />
+    <n-alert v-if="loadError" type="error">
+      {{ loadError }} <n-button text type="primary" @click="fetchInbounds">重试</n-button>
+    </n-alert>
+    <n-alert v-else-if="!loadingInbounds && !selectedInboundId" type="info">
+      请先在 <router-link to="/inbounds">入站规则</router-link> 中添加入站。
+    </n-alert>
+    <RuleList v-else :key="selectedInboundId || 0" :rows="clients" :loading="loading || loadingInbounds"
+      client :inherited-expiry="getCurrentInbound()?.expiryTime">
+      <template #actions="{ row }">
+        <n-button size="small" quaternary title="二维码" aria-label="二维码" @click="handleShowQR(row)">
+          <template #icon><n-icon :component="QrCodeOutline" /></template>
+        </n-button>
+        <n-button size="small" quaternary title="编辑" aria-label="编辑客户端" @click="handleEdit(row)">
+          <template #icon><n-icon :component="CreateOutline" /></template>
+        </n-button>
+        <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="handleDelete(row.id)">
+          <template #trigger>
+            <n-button size="small" quaternary type="error" title="删除" aria-label="删除客户端">
+              <template #icon><n-icon :component="TrashOutline" /></template>
+            </n-button>
+          </template>
+          确定删除「{{ row.remark || row.id }}」？
+        </n-popconfirm>
+      </template>
+    </RuleList>
 
     <!-- 客户端编辑弹窗 -->
     <n-modal
@@ -279,6 +244,9 @@ onMounted(() => {
       :title="editingClient ? '编辑客户端' : '添加客户端'"
       preset="card"
       style="width: 500px;"
+      :closable="!submitting"
+      :close-on-esc="!submitting"
+      :mask-closable="false"
     >
       <n-form label-placement="left" label-width="100">
         <n-form-item label="备注">
@@ -287,7 +255,7 @@ onMounted(() => {
 
         <n-form-item v-if="['vmess', 'vless'].includes(getCurrentInbound()?.protocol || '')" label="UUID">
           <n-space>
-            <n-input v-model:value="clientForm.uuid" style="width: 280px;" />
+            <n-input v-model:value="clientForm.uuid" style="width: min(280px, 100%);" />
             <n-button @click="generateUUID">生成</n-button>
           </n-space>
         </n-form-item>
@@ -301,7 +269,7 @@ onMounted(() => {
 
         <n-form-item v-if="['trojan', 'shadowsocks'].includes(getCurrentInbound()?.protocol || '')" label="密码">
           <n-space>
-            <n-input v-model:value="clientForm.password" style="width: 280px;" />
+            <n-input v-model:value="clientForm.password" type="password" show-password-on="click" style="width: min(280px, 100%);" />
             <n-button @click="generatePassword">生成</n-button>
           </n-space>
         </n-form-item>
@@ -310,10 +278,15 @@ onMounted(() => {
           <n-switch v-model:value="clientForm.enable" />
         </n-form-item>
 
+        <n-form-item label="到期时间">
+          <n-date-picker type="datetime" clearable placeholder="跟随入站规则" style="width: 100%"
+            :value="clientForm.expiryTime ? expiryMillis(clientForm.expiryTime) : null"
+            @update:value="v => clientForm.expiryTime = v || 0" />
+        </n-form-item>
         <n-form-item label="流量限制 (GB)">
           <n-input-number
             :value="clientForm.total ? clientForm.total / (1024 * 1024 * 1024) : 0"
-            @update:value="(v: number | null) => clientForm.total = (v || 0) * 1024 * 1024 * 1024"
+            @update:value="(v: number | null) => clientForm.total = Math.round((v || 0) * 1024 * 1024 * 1024)"
             :min="0"
             :precision="2"
             placeholder="0 表示不限制"

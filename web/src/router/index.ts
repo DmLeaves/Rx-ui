@@ -1,37 +1,27 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 
-import Login from '@/views/Login.vue'
-import Layout from '@/views/Layout.vue'
-import Dashboard from '@/views/Dashboard.vue'
-import Inbounds from '@/views/Inbounds.vue'
-import Clients from '@/views/Clients.vue'
-import ChainedProxy from '@/views/ChainedProxy.vue'
-import Certificates from '@/views/Certificates.vue'
-import Settings from '@/views/Settings.vue'
-import Users from '@/views/Users.vue'
-
 const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'Login',
-    component: Login,
+    component: () => import('@/views/Login.vue'),
     meta: { requiresAuth: false }
   },
   {
     path: '/',
-    component: Layout,
+    component: () => import('@/views/Layout.vue'),
     meta: { requiresAuth: true },
     children: [
       {
         path: '',
         name: 'Dashboard',
-        component: Dashboard
+        component: () => import('@/views/Dashboard.vue')
       },
       {
         path: 'inbounds',
         name: 'Inbounds',
-        component: Inbounds
+        component: () => import('@/views/Inbounds.vue')
       },
       {
         path: 'quick-deploy',
@@ -41,30 +31,31 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'clients',
         name: 'Clients',
-        component: Clients
+        component: () => import('@/views/Clients.vue')
       },
       {
         path: 'chained-proxy',
         name: 'ChainedProxy',
-        component: ChainedProxy
+        component: () => import('@/views/ChainedProxy.vue')
       },
       {
         path: 'certificates',
         name: 'Certificates',
-        component: Certificates
+        component: () => import('@/views/Certificates.vue')
       },
       {
         path: 'settings',
         name: 'Settings',
-        component: Settings
+        component: () => import('@/views/Settings.vue')
       },
       {
         path: 'users',
         name: 'Users',
-        component: Users
+        component: () => import('@/views/Users.vue')
       }
     ]
-  }
+  },
+  { path: '/:pathMatch(.*)*', redirect: '/' }
 ]
 
 const router = createRouter({

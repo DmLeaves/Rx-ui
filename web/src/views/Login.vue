@@ -13,6 +13,7 @@ const formData = ref({
 })
 
 async function handleLogin() {
+  if (loading.value) return
   if (!formData.value.username || !formData.value.password) {
     message.warning('请输入用户名和密码')
     return
@@ -32,13 +33,17 @@ async function handleLogin() {
 
 <template>
   <div class="login-container">
-    <n-card title="Rx-ui 登录" class="login-card">
-      <n-form>
+    <n-card class="login-card">
+      <div class="login-brand">
+        <img src="/rx.svg" alt="" width="46" height="46">
+        <div><h2>登录 Rx-ui</h2><span>节点管理面板</span></div>
+      </div>
+      <n-form @submit.prevent="handleLogin">
         <n-form-item label="用户名">
           <n-input
             v-model:value="formData.username"
             placeholder="请输入用户名"
-            @keyup.enter="handleLogin"
+            :input-props="{ autocomplete: 'username', name: 'username' }"
           />
         </n-form-item>
         <n-form-item label="密码">
@@ -47,14 +52,15 @@ async function handleLogin() {
             type="password"
             placeholder="请输入密码"
             show-password-on="click"
-            @keyup.enter="handleLogin"
+            :input-props="{ autocomplete: 'current-password', name: 'password' }"
           />
         </n-form-item>
         <n-button
           type="primary"
           block
           :loading="loading"
-          @click="handleLogin"
+          attr-type="submit"
+          size="large"
         >
           登录
         </n-button>
@@ -69,10 +75,16 @@ async function handleLogin() {
   align-items: center;
   justify-content: center;
   min-height: 100vh;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  min-height: 100dvh;
+  padding: 18px;
+  background: radial-gradient(ellipse at 50% 0, #1c5056, transparent 65%), #102638;
 }
 
 .login-card {
-  width: 380px;
+  width: min(390px, 100%);
+  padding: 8px;
+  box-shadow: 0 16px 66px #06182855;
 }
+.login-brand { display: flex; gap: 15px; align-items: center; margin-bottom: 24px; }
+.login-brand span { font-size: 13px; color: var(--muted); }
 </style>
