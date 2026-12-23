@@ -22,6 +22,9 @@ Rx-ui 无面板安装
   --name NAME              分享链接名称，默认使用主机名和协议名
   --node-id ID             登记编号，默认生成并保留
   --tag TAG                上报标签，可重复使用
+  --chain-id ID            链式代理组编号（需与 --chain-role 配合使用）
+  --chain-role ROLE        链式代理角色：relay（中间节点）或 exit（落地节点）
+  --no-chain               取消已保存的链式代理角色，恢复普通单节点模式
   --report-only            重新上报已运行的节点
   --non-interactive        使用参数和默认值，关闭安装问答
   --help                   显示帮助
@@ -32,6 +35,8 @@ control=${RXCONTROL_URL:-}
 authorization=${RXCONTROL_TOKEN:-}
 unset RXCONTROL_TOKEN
 protocol= backend= host= port= public_port= sni= cert_input= key_input= name= node_id=
+chain_id= chain_role=
+no_chain=0
 report_only=0
 sni_supplied=0
 interactive=0
@@ -43,8 +48,9 @@ while (( $# )); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --report-only) report_only=1; shift; continue ;;
+    --no-chain) no_chain=1; shift; continue ;;
     --non-interactive) interactive=0; shift; continue ;;
-    --control|--authorization|--protocol|--start|--host|--port|--public-port|--sni|--cert|--key|--name|--node-id|--tag)
+    --control|--authorization|--protocol|--start|--host|--port|--public-port|--sni|--cert|--key|--name|--node-id|--tag|--chain-id|--chain-role)
       [[ $# -ge 2 && ( -n "$2" || "$1" == --sni ) ]] || die "$1 缺少参数值"
       case "$1" in
         --control) control=$2 ;;
@@ -60,6 +66,8 @@ while (( $# )); do
         --name) name=$2 ;;
         --node-id) node_id=$2 ;;
         --tag) tags+=("$2") ;;
+        --chain-id) chain_id=$2 ;;
+        --chain-role) chain_role=$2 ;;
       esac
       shift 2 ;;
     *) die "未知选项 $1，可用 --help 查看参数" ;;
@@ -188,8 +196,122 @@ ensure_core() {
   rm -f -- "$scratch/core.tar.gz"
 }
 
+normalize_chain_options() {
+  if (( no_chain )); then
+    [[ -z "$chain_id" && -z "$chain_role" ]] || die '--no-chain 不能与 --chain-id 或 --chain-role 同时使用'
+    chain_id=
+    chain_role=
+    return 0
+  fi
+  if [[ -z "$chain_id" && -z "$chain_role" ]]; then
+    chain_id=$(read_state chainId)
+    chain_role=$(read_state chainRole)
+  fi
+  if [[ -z "$chain_id" && -z "$chain_role" ]]; then
+    return 0
+  fi
+  [[ -n "$chain_id" && -n "$chain_role" ]] || die '链式代理需同时提供 --chain-id 与 --chain-role'
+  [[ "$chain_id" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || die '--chain-id 须为 8–64 位字母、数字、下划线或连字符'
+  case "${chain_role,,}" in
+    relay|entry|middle) chain_role=relay ;;
+    exit|landing) chain_role=exit ;;
+    *) die '--chain-role 须为 relay（中间节点）或 exit（落地节点）' ;;
+  esac
+}
+
+chain_sync_endpoint() {
+  local reply_url=$1 base
+  if [[ "$reply_url" =~ ^https?:// ]]; then
+    printf '%s\n' "$reply_url"
+    return 0
+  fi
+  base=${control%/api/nodes/register}
+  if [[ -n "$reply_url" && "$reply_url" == /* ]]; then
+    printf '%s%s\n' "$base" "$reply_url"
+  else
+    printf '%s/api/nodes/chain-sync\n' "$base"
+  fi
+}
+
+build_core_config() {
+  local inbound_file=$1 dest_file=$2 outbound_file=${3:-}
+  if [[ "$chain_role" == relay ]]; then
+    if [[ -n "$outbound_file" && -s "$outbound_file" ]]; then
+      jq --slurpfile outbound "$outbound_file" '{
+        log: {level: "info"},
+        inbounds: [.],
+        outbounds: [$outbound[0], {type: "direct", tag: "direct"}],
+        dns: {servers: [{type: "local", tag: "system"}]},
+        route: {
+          final: "chain-exit",
+          default_domain_resolver: "system",
+          rules: [{ip_is_private: true, action: "reject"}]
+        }
+      }' "$inbound_file" > "$dest_file" || die '生成链式中间节点配置失败'
+    else
+      jq '{
+        log: {level: "info"},
+        inbounds: [.],
+        outbounds: [{type: "direct", tag: "direct"}],
+        dns: {servers: [{type: "local", tag: "system"}]},
+        route: {final: "direct", rules: [{inbound: [.tag], action: "reject"}]}
+      }' "$inbound_file" > "$dest_file" || die '生成链式待配对配置失败'
+    fi
+  else
+    jq '{
+      log: {level: "info"},
+      inbounds: [.],
+      outbounds: [{type: "direct", tag: "direct"}],
+      dns: {servers: [{type: "local", tag: "system"}]},
+      route: {final: "direct", rules: [{action: "resolve", server: "system"}, {ip_is_private: true, action: "reject"}]}
+    }' "$inbound_file" > "$dest_file" || die '生成 sing-box 配置失败'
+  fi
+  chmod 0600 "$dest_file"
+}
+
+apply_relay_chain_response() {
+  local active_dir sync_token reply_sync_url sync_url paired revision peer_name
+  active_dir=$(readlink -f "$root/current") || die '无法读取当前运行目录'
+  sync_token=$(jq -er '.chain.syncToken // empty' "$scratch/response" 2>/dev/null || true)
+  reply_sync_url=$(jq -r '.chain.syncUrl // empty' "$scratch/response" 2>/dev/null || true)
+  paired=$(jq -r 'if .chain.paired == true then "true" else "false" end' "$scratch/response" 2>/dev/null || printf 'false')
+  revision=$(jq -r '.chain.revision // "unpaired"' "$scratch/response" 2>/dev/null || printf 'unpaired')
+  peer_name=$(jq -r '.chain.peerName // empty' "$scratch/response" 2>/dev/null || true)
+
+  if [[ "$paired" == true ]] && jq -e '.chain.outbound | type == "object" and .tag == "chain-exit"' "$scratch/response" > "$scratch/chain-outbound.json" 2>/dev/null; then
+    build_core_config "$active_dir/inbound.json" "$scratch/paired-config.json" "$scratch/chain-outbound.json"
+    if GOMEMLIMIT="$RXUI_CORE_GOMEMLIMIT" "$core_bin" check -c "$scratch/paired-config.json"; then
+      cp -f -- "$scratch/chain-outbound.json" "$active_dir/chain-outbound.json"
+      chmod 0600 "$active_dir/chain-outbound.json"
+      mv -f -- "$scratch/paired-config.json" "$active_dir/config.json"
+      if stop_backend && start_backend && verify_backend; then
+        printf '链式代理已配对生效：流量将经由落地节点%s转发。\n' "${peer_name:+（$peer_name）}"
+      else
+        die '链式代理配对配置应用后内核重启失败，请检查服务日志'
+      fi
+    else
+      printf '警告：落地节点出站配置校验未通过，保持待配对保护状态。\n' >&2
+      revision=unpaired
+    fi
+  else
+    revision=unpaired
+    printf '链式代理中间节点已登记：正在后台等待落地节点上线并自动完成配对。\n'
+  fi
+
+  if [[ "$sync_token" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+    sync_url=$(chain_sync_endpoint "$reply_sync_url")
+    (umask 077; jq -n --arg syncUrl "$sync_url" --arg syncToken "$sync_token" \
+      --arg chainId "$chain_id" --arg nodeId "$node_id" --arg revision "$revision" \
+      '{$syncUrl,$syncToken,$chainId,$nodeId,$revision}' > "$scratch/chain-sync.json")
+    mv -f -- "$scratch/chain-sync.json" "$active_dir/chain-sync.json"
+    write_chain_sync_runner
+    stop_chain_sync || true
+    install_chain_sync && start_chain_sync || printf '警告：无法启动链式代理后台同步守护进程，落地节点变更后请以 --report-only 重新同步。\n' >&2
+  fi
+}
+
 report_node() {
-  local payload=$1 http_code id
+  local payload=$1 http_code id paired peer_name
   printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$authorization" > "$scratch/headers"
   if ! http_code=$(curl -q -sS --connect-timeout 8 --max-time 15 --retry 2 --retry-max-time 30 \
       --header "@$scratch/headers" --data-binary "@$payload" --output "$scratch/response" \
@@ -199,7 +321,20 @@ report_node() {
   case "$http_code" in
     200|201)
       id=$(jq -er '.id | select(type == "number")' "$scratch/response") || die '上报响应无节点编号，请检查 RXControl 后重试'
-      printf 'RXControl 上报成功，登记编号 %s，管理后台节点 #%s\n' "$node_id" "$id" ;;
+      if [[ "$chain_role" == relay ]]; then
+        printf 'RXControl 上报成功（链式代理 · 中间节点），登记编号 %s，管理后台节点 #%s\n' "$node_id" "$id"
+        apply_relay_chain_response
+      elif [[ "$chain_role" == exit ]]; then
+        paired=$(jq -r 'if .chain.paired == true then "true" else "false" end' "$scratch/response" 2>/dev/null || printf 'false')
+        peer_name=$(jq -r '.chain.peerName // empty' "$scratch/response" 2>/dev/null || true)
+        if [[ "$paired" == true ]]; then
+          printf 'RXControl 上报成功（链式代理 · 落地节点，已关联中间节点%s），登记编号 %s，管理后台节点 #%s\n' "${peer_name:+ $peer_name}" "$node_id" "$id"
+        else
+          printf 'RXControl 上报成功（链式代理 · 落地节点，等待中间节点接入），登记编号 %s，管理后台节点 #%s\n' "$node_id" "$id"
+        fi
+      else
+        printf 'RXControl 上报成功，登记编号 %s，管理后台节点 #%s\n' "$node_id" "$id"
+      fi ;;
     401|403) die '节点已在本机运行，登记令牌未获授权。更新令牌后以 --report-only 重试' ;;
     *) die "节点已在本机运行，上报返回 HTTP $http_code。修正设置后以 --report-only 重试" ;;
   esac
@@ -227,19 +362,27 @@ clean_install() {
 }
 
 write_registration() {
-  local uri=$1 destination=$2 tag
+  local uri=$1 destination=$2 cert_source=${3:-} tag
   printf '%s' "$uri" > "$scratch/uri"
+  local -a jq_args=(--arg nodeId "$node_id" --rawfile uri "$scratch/uri" --arg chainId "$chain_id" --arg chainRole "$chain_role")
+  local jq_expr='{nodeId:$nodeId,uri:$uri}'
   if (( ${#tags[@]} )); then
     (( ${#tags[@]} <= 20 )) || die '最多填写 20 个上报标签'
     for tag in "${tags[@]}"; do
       [[ "$tag" =~ [^[:space:]] && ${#tag} -le 48 && ! "$tag" =~ $forbidden ]] || die '上报标签须为 1–48 个字符'
     done
     printf '%s\n' "${tags[@]}" | jq -Rsc 'split("\n")[:-1]' > "$scratch/tags.json"
-    jq -n --arg nodeId "$node_id" --rawfile uri "$scratch/uri" --slurpfile tags "$scratch/tags.json" \
-      '{nodeId:$nodeId,uri:$uri,tags:$tags[0]}' > "$destination"
-  else
-    jq -n --arg nodeId "$node_id" --rawfile uri "$scratch/uri" '{nodeId:$nodeId,uri:$uri}' > "$destination"
+    jq_args+=(--slurpfile tags "$scratch/tags.json")
+    jq_expr+=' | .tags = $tags[0]'
   fi
+  if [[ -n "$chain_id" && -n "$chain_role" ]]; then
+    jq_expr+=' | .chainId = $chainId | .chainRole = $chainRole'
+    if [[ "$chain_role" == exit && -n "$cert_source" && -f "$cert_source" ]] && protocol_is_self_signed "$cert_source"; then
+      jq_args+=(--rawfile certPem "$cert_source")
+      jq_expr+=' | .certPem = $certPem'
+    fi
+  fi
+  jq -n "${jq_args[@]}" "$jq_expr" > "$destination"
 }
 
 install_node() {
@@ -327,27 +470,29 @@ main() {
   fi
   [[ "$authorization" =~ ^[A-Za-z0-9_-]{43}$ ]] || die '请用 RXCONTROL_TOKEN 或 --authorization 提供登记令牌'
 
-  local previous_backend previous_port previous_public_port previous_protocol previous_tls_mode share_uri tls_mode
+  local previous_backend previous_port previous_public_port previous_protocol previous_tls_mode previous_chain_role share_uri tls_mode
   previous_backend=$(read_state backend)
+  previous_chain_role=$(read_state chainRole)
   if [[ -n "$previous" ]]; then
     case "$previous_backend" in systemd|openrc|background) ;; *) die '已保存的启动方式无效' ;; esac
   fi
+  normalize_chain_options
   if (( report_only )); then
     backend=$previous_backend
     protocol=$(read_state protocol)
     port=$(read_state port)
     node_id=$(read_state nodeId)
     resolve_backend && verify_backend || die '独立内核未运行，未上报节点'
-    if (( ${#tags[@]} )); then
-      share_uri=$(jq -er .uri "$previous/report.json")
-      write_registration "$share_uri" "$scratch/report.json"
-      report_node "$scratch/report.json"
-    else
-      report_node "$previous/report.json"
-    fi
-    if [[ "$control" != "$(read_state control)" ]]; then
-      jq --arg control "$control" '.control = $control' "$previous/node.json" > "$scratch/node.json"
-      mv -f -- "$scratch/node.json" "$previous/node.json"
+    share_uri=$(jq -er .uri "$previous/report.json")
+    write_registration "$share_uri" "$scratch/report.json" "$previous/cert.pem"
+    report_node "$scratch/report.json"
+    cp -f -- "$scratch/report.json" "$previous/report.json"
+    jq --arg control "$control" --arg chainId "$chain_id" --arg chainRole "$chain_role" \
+      '.control = $control | .chainId = $chainId | .chainRole = $chainRole' "$previous/node.json" > "$scratch/node.json"
+    mv -f -- "$scratch/node.json" "$previous/node.json"
+    if [[ "$chain_role" != relay ]]; then
+      stop_chain_sync || true
+      disable_chain_sync || true
     fi
     return
   fi
@@ -384,8 +529,16 @@ main() {
   configure_protocol_tls "$previous_protocol" "$previous_tls_mode"
   node_id=${node_id:-$(read_state nodeId)}
   node_id=${node_id:-rxui-$(openssl rand -hex 16)}
-  name=${name:-$(read_state name)}
-  name=${name:-$(hostname -s)-$protocol}
+  if [[ -z "$name" && "$previous_chain_role" == "$chain_role" ]]; then
+    name=$(read_state name)
+  fi
+  if [[ -z "$name" ]]; then
+    case "$chain_role" in
+      relay) name="$(hostname -s)-$protocol-链式入口" ;;
+      exit) name="$(hostname -s)-$protocol-链式落地" ;;
+      *) name="$(hostname -s)-$protocol" ;;
+    esac
+  fi
   [[ "$node_id" =~ [^[:space:]] && ${#node_id} -le 120 && ! "$node_id" =~ $forbidden ]] || die '登记编号须为 1–120 个有效字符'
   [[ "$name" =~ [^[:space:]] && ${#name} -le 120 && ! "$name" =~ $forbidden ]] || die '节点名称须为 1–120 个有效字符'
 
@@ -394,12 +547,24 @@ main() {
   work=$(mktemp -d "$root/.node-XXXXXX")
   prepare_protocol
   write_core_config
-  write_registration "$share_uri" "$work/report.json"
+  write_registration "$share_uri" "$work/report.json" "$work/cert.pem"
   jq -n --arg control "$control" --arg nodeId "$node_id" --arg name "$name" --arg host "$host" --arg sni "$sni" \
     --arg protocol "$protocol" --arg backend "$backend" --arg port "$port" --arg publicPort "$public_port" \
-    --arg tlsMode "$tls_mode" '{ $control,$nodeId,$name,$host,$sni,$protocol,$backend,$port,$publicPort,$tlsMode }' > "$work/node.json"
+    --arg tlsMode "$tls_mode" --arg chainId "$chain_id" --arg chainRole "$chain_role" \
+    '{ $control,$nodeId,$name,$host,$sni,$protocol,$backend,$port,$publicPort,$tlsMode,$chainId,$chainRole }' > "$work/node.json"
   ensure_core
   GOMEMLIMIT="$RXUI_CORE_GOMEMLIMIT" "$core_bin" check -c "$work/config.json" || die 'sing-box 配置校验失败'
+  if [[ "$chain_role" != relay ]]; then
+    if [[ -n "$previous_backend" ]]; then
+      local cur_backend=$backend
+      backend=$previous_backend
+      stop_chain_sync || true
+      disable_chain_sync || true
+      backend=$cur_backend
+    fi
+    stop_chain_sync || true
+    disable_chain_sync || true
+  fi
   install_node "$previous_backend"
   printf '独立内核已启动（%s，%s，本机端口 %s）。\n分享链接：%s\n' "$backend" "$protocol" "$port" "$share_uri"
   report_node "$work/report.json"
@@ -523,14 +688,8 @@ protocol_link_host() {
 }
 
 write_core_config() {
-  jq '{
-    log: {level: "info"},
-    inbounds: [.],
-    outbounds: [{type: "direct", tag: "direct"}],
-    dns: {servers: [{type: "local", tag: "system"}]},
-    route: {final: "direct", rules: [{action: "resolve", server: "system"}, {ip_is_private: true, action: "reject"}]}
-  }' "$work/inbound.json" > "$work/config.json" || die '生成 sing-box 配置失败'
-  rm -f -- "$work/inbound.json"
+  chmod 0600 "$work/inbound.json"
+  build_core_config "$work/inbound.json" "$work/config.json"
 }
 
 prepare_reality() {
@@ -1030,6 +1189,379 @@ verify_backend() {
     sleep 0.25
   done
   rxui_core_backend_error "独立内核未能在端口 $port 成功监听。"
+}
+
+rxui_chain_service=rxui-core-chain
+rxui_chain_systemd_unit="/etc/systemd/system/$rxui_chain_service.service"
+rxui_chain_openrc_unit="/etc/init.d/$rxui_chain_service"
+
+write_chain_sync_runner() {
+  local staged="$scratch/chain-sync.sh" limit=${RXUI_CORE_GOMEMLIMIT:-32MiB}
+  cat >"$staged" <<EOF_CHAIN_RUNNER
+#!/usr/bin/env bash
+set -uo pipefail
+umask 077
+
+root='$root'
+core_bin='$core_bin'
+active_config='$active_config'
+limit='$limit'
+service_name='$rxui_core_service'
+
+process_starttime() {
+  local pid=\$1 stat
+  local -a fields
+  [[ "\$pid" =~ ^[1-9][0-9]*\$ ]] || return 1
+  IFS= read -r stat 2>/dev/null <"/proc/\$pid/stat" || return 1
+  read -r -a fields <<< "\${stat##*) }"
+  [[ "\${fields[0]:-Z}" != Z && "\${fields[0]:-X}" != X && "\${fields[19]:-}" =~ ^[0-9]+\$ ]] || return 1
+  printf '%s\n' "\${fields[19]}"
+}
+
+process_matches() {
+  local pid=\$1 executable
+  local -a args
+  [[ "\$pid" =~ ^[1-9][0-9]*\$ ]] || return 1
+  executable=\$(readlink "/proc/\$pid/exe" 2>/dev/null) || return 1
+  [[ "\${executable% (deleted)}" == "\$core_bin" ]] || return 1
+  mapfile -d '' -t args 2>/dev/null <"/proc/\$pid/cmdline" || return 1
+  [[ "\${args[1]:-}" == run && "\${args[2]:-}" == -c && "\${args[3]:-}" == "\$active_config" ]] || return 1
+  process_starttime "\$pid" >/dev/null
+}
+
+background_pid() {
+  local pid saved_start saved_boot extra started boot
+  read -r pid saved_start saved_boot extra 2>/dev/null <"\$root/background.pid" || return 1
+  [[ -z "\$extra" ]] || return 1
+  IFS= read -r boot </proc/sys/kernel/random/boot_id || return 1
+  [[ "\$boot" == "\$saved_boot" ]] || return 1
+  started=\$(process_starttime "\$pid") || return 1
+  [[ "\$started" == "\$saved_start" ]] && process_matches "\$pid" || return 1
+  printf '%s\n' "\$pid"
+}
+
+restart_core() {
+  local mode=\$1 pid i boot started new_pidfile
+  case "\$mode" in
+    systemd) systemctl restart "\$service_name.service" ;;
+    openrc) rc-service "\$service_name" restart ;;
+    background)
+      if pid=\$(background_pid); then
+        kill -TERM "\$pid" 2>/dev/null || true
+        for ((i=0; i<20; i++)); do
+          [[ "\$(background_pid || true)" == "\$pid" ]] || break
+          sleep 0.2
+        done
+        if [[ "\$(background_pid || true)" == "\$pid" ]]; then
+          kill -KILL "\$pid" 2>/dev/null || true
+          sleep 0.2
+        fi
+      fi
+      rm -f -- "\$root/background.pid"
+      IFS= read -r boot </proc/sys/kernel/random/boot_id || return 1
+      new_pidfile=\$(mktemp "\$root/background.pid.XXXXXX") || return 1
+      (
+        umask 077
+        cd "\$root" || exit 1
+        export GOMEMLIMIT="\$limit"
+        exec nohup "\$core_bin" run -c "\$active_config" >>"\$root/service.log" 2>&1 </dev/null
+      ) &
+      pid=\$!
+      started=\$(process_starttime "\$pid") || { rm -f -- "\$new_pidfile"; return 1; }
+      printf '%s %s %s\n' "\$pid" "\$started" "\$boot" >"\$new_pidfile" &&
+        mv -f -- "\$new_pidfile" "\$root/background.pid"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+sync_once() {
+  local cur_dir state_file sync_url sync_token node_id cur_rev encoded_id tmp http_code new_rev paired mode lock
+  cur_dir=\$(readlink -f "\$root/current" 2>/dev/null) || return 0
+  state_file="\$cur_dir/chain-sync.json"
+  [[ -f "\$state_file" && -f "\$cur_dir/inbound.json" && -f "\$cur_dir/node.json" ]] || return 0
+  sync_url=\$(jq -er '.syncUrl // empty' "\$state_file" 2>/dev/null) || return 0
+  sync_token=\$(jq -er '.syncToken // empty' "\$state_file" 2>/dev/null) || return 0
+  node_id=\$(jq -r '.nodeId // empty' "\$state_file" 2>/dev/null) || node_id=
+  cur_rev=\$(jq -r '.revision // "unpaired"' "\$state_file" 2>/dev/null) || cur_rev=unpaired
+  mode=\$(jq -er '.backend // empty' "\$cur_dir/node.json" 2>/dev/null) || return 0
+
+  tmp=\$(mktemp -d "\$root/.chain-poll.XXXXXX") || return 0
+  printf 'Authorization: Bearer %s\n' "\$sync_token" > "\$tmp/headers"
+  encoded_id=\$(printf '%s' "\$node_id" | jq -sRr @uri)
+  http_code=\$(curl -q -sS --connect-timeout 8 --max-time 15 \
+    --header "@\$tmp/headers" --output "\$tmp/resp.json" --write-out '%{http_code}' \
+    --url "\${sync_url}?nodeId=\${encoded_id}" 2>/dev/null) || { rm -rf -- "\$tmp"; return 0; }
+  if [[ "\$http_code" != 200 ]]; then
+    rm -rf -- "\$tmp"
+    return 0
+  fi
+
+  new_rev=\$(jq -er '.revision | select(type == "string" and length > 0)' "\$tmp/resp.json" 2>/dev/null) || { rm -rf -- "\$tmp"; return 0; }
+  paired=\$(jq -r 'if .paired == true then "true" else "false" end' "\$tmp/resp.json" 2>/dev/null) || paired=false
+  if [[ "\$new_rev" == "\$cur_rev" ]]; then
+    rm -rf -- "\$tmp"
+    return 0
+  fi
+
+  lock="\$root/.installer-lock"
+  if ! mkdir -m 0700 -- "\$lock" 2>/dev/null; then
+    rm -rf -- "\$tmp"
+    return 0
+  fi
+
+  cur_dir=\$(readlink -f "\$root/current" 2>/dev/null || true)
+  if [[ -n "\$cur_dir" && -f "\$cur_dir/inbound.json" && -f "\$cur_dir/chain-sync.json" ]]; then
+    if [[ "\$paired" == true ]] && jq -e '.outbound | type == "object" and .tag == "chain-exit"' "\$tmp/resp.json" > "\$lock/outbound.json" 2>/dev/null; then
+      jq --slurpfile outbound "\$lock/outbound.json" '{
+        log: {level: "info"},
+        inbounds: [.],
+        outbounds: [\$outbound[0], {type: "direct", tag: "direct"}],
+        dns: {servers: [{type: "local", tag: "system"}]},
+        route: {
+          final: "chain-exit",
+          default_domain_resolver: "system",
+          rules: [{ip_is_private: true, action: "reject"}]
+        }
+      }' "\$cur_dir/inbound.json" > "\$lock/config.json" 2>/dev/null || true
+    else
+      jq '{
+        log: {level: "info"},
+        inbounds: [.],
+        outbounds: [{type: "direct", tag: "direct"}],
+        dns: {servers: [{type: "local", tag: "system"}]},
+        route: {final: "direct", rules: [{inbound: [.tag], action: "reject"}]}
+      }' "\$cur_dir/inbound.json" > "\$lock/config.json" 2>/dev/null || true
+    fi
+
+    if [[ -s "\$lock/config.json" ]] && GOMEMLIMIT="\$limit" "\$core_bin" check -c "\$lock/config.json" >/dev/null 2>&1; then
+      chmod 0600 "\$lock/config.json"
+      if [[ -f "\$lock/outbound.json" ]]; then
+        chmod 0600 "\$lock/outbound.json"
+        cp -f -- "\$lock/outbound.json" "\$cur_dir/chain-outbound.json"
+      else
+        rm -f -- "\$cur_dir/chain-outbound.json"
+      fi
+      mv -f -- "\$lock/config.json" "\$cur_dir/config.json"
+      if restart_core "\$mode"; then
+        jq --arg rev "\$new_rev" '.revision = \$rev' "\$cur_dir/chain-sync.json" > "\$lock/chain-sync.json" &&
+          chmod 0600 "\$lock/chain-sync.json" &&
+          mv -f -- "\$lock/chain-sync.json" "\$cur_dir/chain-sync.json"
+      fi
+    fi
+  fi
+
+  rm -rf -- "\$lock" "\$tmp"
+}
+
+while true; do
+  sync_once
+  rev=\$(jq -r '.revision // "unpaired"' "\$root/current/chain-sync.json" 2>/dev/null || printf 'unpaired')
+  if [[ "\$rev" == "unpaired" ]]; then
+    sleep 5
+  else
+    sleep 45
+  fi
+done
+EOF_CHAIN_RUNNER
+  chmod 0700 "$staged"
+  mv -f -- "$staged" "$root/chain-sync.sh"
+}
+
+rxui_chain_owned_unit() {
+  [[ -f "$1" && ! -L "$1" ]] && grep -Fqx "$rxui_core_service_marker" "$1" || return 1
+  case "$1" in
+    "$rxui_chain_systemd_unit") grep -Fqx "ExecStart=/bin/bash $root/chain-sync.sh" "$1" ;;
+    "$rxui_chain_openrc_unit")
+      grep -Fqx "command=/bin/bash" "$1" &&
+        grep -Fqx "command_args=\"$root/chain-sync.sh\"" "$1"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+rxui_chain_process_matches() {
+  local pid=$1
+  local -a args
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  mapfile -d '' -t args 2>/dev/null <"/proc/$pid/cmdline" || return 1
+  [[ "${args[1]:-}" == "$root/chain-sync.sh" ]] || return 1
+  rxui_core_process_starttime "$pid" >/dev/null
+}
+
+rxui_chain_background_pid() {
+  local pid saved_start saved_boot extra started boot
+  read -r pid saved_start saved_boot extra 2>/dev/null <"$root/chain-sync.pid" || return 1
+  [[ -z "$extra" ]] || return 1
+  IFS= read -r boot </proc/sys/kernel/random/boot_id || return 1
+  [[ "$boot" == "$saved_boot" ]] || return 1
+  started=$(rxui_core_process_starttime "$pid") || return 1
+  [[ "$started" == "$saved_start" ]] && rxui_chain_process_matches "$pid" || return 1
+  printf '%s\n' "$pid"
+}
+
+install_chain_sync() {
+  local unit staged interpreter
+  case "$backend" in
+    systemd) unit=$rxui_chain_systemd_unit ;;
+    openrc) unit=$rxui_chain_openrc_unit ;;
+    background) return 0 ;;
+    *) return 1 ;;
+  esac
+  if [[ -e "$unit" || -L "$unit" ]]; then
+    rxui_chain_owned_unit "$unit" || return 1
+  fi
+  staged=$(mktemp "$unit.XXXXXX") || return 1
+  if [[ "$backend" == systemd ]]; then
+    if ! cat >"$staged" <<EOF_CHAIN_SYSTEMD
+$rxui_core_service_marker
+[Unit]
+Description=Rx-ui Standalone Chain Sync
+After=network.target $rxui_core_service.service
+Wants=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=$root
+ExecStart=/bin/bash $root/chain-sync.sh
+UMask=0077
+Restart=always
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF_CHAIN_SYSTEMD
+    then
+      rm -f -- "$staged"
+      return 1
+    fi
+    if ! chmod 0644 "$staged" || ! mv -f -- "$staged" "$unit"; then
+      rm -f -- "$staged"
+      return 1
+    fi
+    systemctl daemon-reload && systemctl enable "$rxui_chain_service.service" >/dev/null 2>&1
+  else
+    interpreter=$(command -v openrc-run) || { rm -f -- "$staged"; return 1; }
+    if ! cat >"$staged" <<EOF_CHAIN_OPENRC
+#!$interpreter
+$rxui_core_service_marker
+description="Rx-ui Standalone Chain Sync"
+command=/bin/bash
+command_args="$root/chain-sync.sh"
+directory=$root
+pidfile=$root/chain-openrc.pid
+supervisor=supervise-daemon
+respawn_delay=5
+output_log=$root/chain-sync.log
+error_log=$root/chain-sync.log
+umask=0077
+
+depend() {
+  after networking
+  use net
+}
+
+start_pre() {
+  checkpath --file --mode 0600 "\$output_log"
+}
+EOF_CHAIN_OPENRC
+    then
+      rm -f -- "$staged"
+      return 1
+    fi
+    if ! chmod 0755 "$staged" || ! mv -f -- "$staged" "$unit"; then
+      rm -f -- "$staged"
+      return 1
+    fi
+    rc-update add "$rxui_chain_service" default >/dev/null 2>&1
+  fi
+}
+
+start_chain_sync() {
+  local pid started boot new_pidfile
+  case "$backend" in
+    systemd)
+      rxui_chain_owned_unit "$rxui_chain_systemd_unit" &&
+        systemctl restart "$rxui_chain_service.service"
+      ;;
+    openrc)
+      rxui_chain_owned_unit "$rxui_chain_openrc_unit" &&
+        rc-service "$rxui_chain_service" restart
+      ;;
+    background)
+      if rxui_chain_background_pid >/dev/null; then
+        return 0
+      fi
+      IFS= read -r boot </proc/sys/kernel/random/boot_id || return 1
+      new_pidfile=$(mktemp "$root/chain-sync.pid.XXXXXX") || return 1
+      (
+        umask 077
+        cd "$root" || exit 1
+        exec nohup /bin/bash "$root/chain-sync.sh" >>"$root/chain-sync.log" 2>&1 </dev/null
+      ) &
+      pid=$!
+      started=$(rxui_core_process_starttime "$pid") || { rm -f -- "$new_pidfile"; return 1; }
+      if ! printf '%s %s %s\n' "$pid" "$started" "$boot" >"$new_pidfile" || ! mv -f -- "$new_pidfile" "$root/chain-sync.pid"; then
+        rm -f -- "$new_pidfile"
+        kill -TERM "$pid" 2>/dev/null || true
+        return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+stop_chain_sync() {
+  local pid i
+  case "$backend" in
+    systemd)
+      if rxui_chain_owned_unit "$rxui_chain_systemd_unit"; then
+        systemctl stop "$rxui_chain_service.service" >/dev/null 2>&1 || true
+      fi
+      ;;
+    openrc)
+      if rxui_chain_owned_unit "$rxui_chain_openrc_unit"; then
+        rc-service --ifstarted "$rxui_chain_service" stop >/dev/null 2>&1 || true
+      fi
+      ;;
+    background)
+      if pid=$(rxui_chain_background_pid); then
+        kill -TERM "$pid" 2>/dev/null || true
+        for ((i=0; i<15; i++)); do
+          [[ "$(rxui_chain_background_pid || true)" == "$pid" ]] || break
+          sleep 0.2
+        done
+        if [[ "$(rxui_chain_background_pid || true)" == "$pid" ]]; then
+          kill -KILL "$pid" 2>/dev/null || true
+        fi
+      fi
+      rm -f -- "$root/chain-sync.pid"
+      ;;
+  esac
+}
+
+disable_chain_sync() {
+  local services
+  case "$backend" in
+    systemd)
+      if rxui_chain_owned_unit "$rxui_chain_systemd_unit"; then
+        systemctl disable "$rxui_chain_service.service" >/dev/null 2>&1 || true
+        rm -f -- "$rxui_chain_systemd_unit"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+      fi
+      ;;
+    openrc)
+      if rxui_chain_owned_unit "$rxui_chain_openrc_unit"; then
+        services=$(rc-update show default 2>/dev/null || true)
+        if awk -v service="$rxui_chain_service" '$1 == service {found=1} END {exit !found}' <<< "$services"; then
+          rc-update del "$rxui_chain_service" default >/dev/null 2>&1 || true
+        fi
+        rm -f -- "$rxui_chain_openrc_unit"
+      fi
+      ;;
+  esac
+  rm -f -- "$root/chain-sync.sh"
 }
 
 main

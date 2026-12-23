@@ -84,6 +84,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DmLeaves/Rx-ui/main/install-
 
 重复安装会保留登记编号，并在同一协议下复用凭据。登记令牌只用于当次上报。若服务已启动但上报失败，修正令牌或地址后可用 `--report-only` 重试。节点配置保存在 `/etc/rxui-core`，systemd 或 OpenRC 服务名为 `rxui-core`。内核默认内存软目标为 `32MiB`，可通过 `RXUI_CORE_GOMEMLIMIT` 调整。
 
+若在 RXControl 勾选「链式代理部署」，生成的两条命令会分别附带 `--chain-id <链编号>` 与 `--chain-role relay`（中间节点）或 `--chain-role exit`（落地节点）。两条命令在各自服务器上执行的先后顺序不限：两边都会向 RXControl 登记节点，中间节点通过 `rxui-core-chain` 守护服务自动拉取并同步落地节点出站配置，建立 `客户端 → 中间节点 → 落地节点` 的链式转发；如需恢复为普通单节点，可加 `--no-chain` 重新运行。
+
 ### 方式二：直接运行二进制
 
 ```bash
