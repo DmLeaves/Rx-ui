@@ -778,9 +778,23 @@ prepare_protocol() {
     if [[ -n "$previous_cert" ]] && protocol_reuse_self_signed "$previous_cert" "$previous_key"; then
       cp -- "$previous_cert" "$work/cert.pem" && cp -- "$previous_key" "$work/key.pem" || die '保留证书失败。'
     else
+      cat > "$scratch/openssl.cnf" <<EOF_OSSL
+[req]
+distinguished_name = dn
+x509_extensions = v3_ext
+prompt = no
+
+[dn]
+CN = Rx-ui
+
+[v3_ext]
+subjectAltName = $cert_san
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+EOF_OSSL
       openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 365 \
-        -subj '/CN=Rx-ui' -addext "subjectAltName=$cert_san" -addext 'basicConstraints=critical,CA:FALSE' \
-        -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
+        -config "$scratch/openssl.cnf" -extensions v3_ext \
         -keyout "$work/key.pem" -out "$work/cert.pem" >/dev/null 2>&1 || die '生成 TLS 自签证书失败。'
     fi
   fi
