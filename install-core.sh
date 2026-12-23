@@ -278,7 +278,7 @@ apply_relay_chain_response() {
   revision=$(jq -r '.chain.revision // "unpaired"' "$scratch/response" 2>/dev/null || printf 'unpaired')
   peer_name=$(jq -r '.chain.peerName // empty' "$scratch/response" 2>/dev/null || true)
 
-  if [[ "$paired" == true ]] && jq -e '.chain.outbound | type == "object" and .tag == "chain-exit"' "$scratch/response" > "$scratch/chain-outbound.json" 2>/dev/null; then
+  if [[ "$paired" == true ]] && jq -e '.chain.outbound | select(type == "object" and .tag == "chain-exit")' "$scratch/response" > "$scratch/chain-outbound.json" 2>/dev/null; then
     build_core_config "$active_dir/inbound.json" "$scratch/paired-config.json" "$scratch/chain-outbound.json"
     if GOMEMLIMIT="$RXUI_CORE_GOMEMLIMIT" "$core_bin" check -c "$scratch/paired-config.json"; then
       cp -f -- "$scratch/chain-outbound.json" "$active_dir/chain-outbound.json"
@@ -1326,7 +1326,7 @@ sync_once() {
 
   cur_dir=\$(readlink -f "\$root/current" 2>/dev/null || true)
   if [[ -n "\$cur_dir" && -f "\$cur_dir/inbound.json" && -f "\$cur_dir/chain-sync.json" ]]; then
-    if [[ "\$paired" == true ]] && jq -e '.outbound | type == "object" and .tag == "chain-exit"' "\$tmp/resp.json" > "\$lock/outbound.json" 2>/dev/null; then
+    if [[ "\$paired" == true ]] && jq -e '.outbound | select(type == "object" and .tag == "chain-exit")' "\$tmp/resp.json" > "\$lock/outbound.json" 2>/dev/null; then
       jq --slurpfile outbound "\$lock/outbound.json" '{
         log: {level: "info"},
         inbounds: [.],
